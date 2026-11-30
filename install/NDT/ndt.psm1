@@ -3281,6 +3281,35 @@ function Test-NDTDeployment {
         }
     }
 
+    # PostPEScript (optional): script paths (\ or Z:\ prefix) and/or DeploymentGroups names run in WinPE.
+    $postPEEntries = @($machine.PostPEScript | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($postPEEntries.Count -gt 0) {
+        Write-Host "`n[5b] PostPEScript" -ForegroundColor White
+        foreach ($postEntry in $postPEEntries) {
+            $postEntry = ([string]$postEntry).Trim()
+            if ($postEntry.StartsWith('_')) { Write-Ignored "PostPEScript '$postEntry'"; continue }
+            if ($postEntry -match '^(Z:)?\\') {
+                $postAbs = Join-Path $LocalPath ($postEntry -replace '^Z:', '').TrimStart('\')
+                Write-Check "Script '$postEntry'" (Test-Path $postAbs) $(if (Test-Path $postAbs) { '' } else { "NOT FOUND: $postAbs" })
+                continue
+            }
+            $postGroup = $groups.PSObject.Properties[$postEntry]
+            Write-Check "Group '$postEntry'" ([bool]$postGroup) $(if (-not $postGroup) { 'Not a script path (\ or Z:\) and not in DeploymentGroups.json.' } else { '' })
+            if (-not $postGroup) { continue }
+            foreach ($stepProp in $postGroup.Value.PSObject.Properties) {
+                if ($stepProp.Name.StartsWith('_')) { continue }
+                $postAction = $deployment.PSObject.Properties[[string]$stepProp.Value.Reference]
+                if (-not $postAction) { Write-Check "Step '$($stepProp.Name)' in '$postEntry'" $false "Reference '$($stepProp.Value.Reference)' not found in DeploymentActions.json."; continue }
+                if ($postAction.Value.Type -in 'Reboot', 'AutoLogon', 'WindowsUpdate', 'Pause') {
+                    Write-Check "Step '$($stepProp.Name)' in '$postEntry'" $false "'$($postAction.Value.Type)' is not supported in WinPE and is skipped." -IsWarning
+                } elseif ($postAction.Value.Script) {
+                    $postAbs = Join-Path $LocalPath ([string]$postAction.Value.Script).TrimStart('\')
+                    Write-Check "Step '$($stepProp.Name)' in '$postEntry'" (Test-Path $postAbs) $(if (Test-Path $postAbs) { $postAction.Value.Script } else { "NOT FOUND: $postAbs" })
+                }
+            }
+        }
+    }
+
     # -- [6] Deployment groups ---------------------------------------------------
     if ($machine.DeploymentGroups) {
         Write-Host "`n[6] Deployment groups" -ForegroundColor White

@@ -572,14 +572,85 @@ if ((Test-Path $osDriverRoot) -and $hardware) {
 # ------------------------------------------------------------------
 # STEP 4b - Run optional PostPEScript (PS5) after image apply
 # ------------------------------------------------------------------
-if ($machineConfig.PostPEScript) {
-    $postScript = "Z:$($machineConfig.PostPEScript)"
-    if (Test-Path $postScript) {
-        Write-Log "Running PostPEScript: $postScript" -ForegroundColor Cyan
-        powershell.exe -ExecutionPolicy Bypass -File $postScript
-        Write-Log "PostPEScript completed with exit code $LASTEXITCODE" -ForegroundColor Cyan
+# PostPEScript is a single entry or an array, run in order. An entry starting with \ or Z:\ is a
+# share script; anything else is a DeploymentGroups.json group name whose Script steps run here
+# (Reboot/AutoLogon/WindowsUpdate/Pause steps are skipped - they only make sense on first boot).
+# A missing script or a non-zero exit code is logged and the next entry still runs.
+function Invoke-PEScript {
+    param([string]$Rel, [hashtable]$ScriptParams = @{})
+    $path = if ($Rel -match '^Z:') { $Rel } else { "Z:$Rel" }
+    if (-not (Test-Path $path)) {
+        Write-Log "WARNING: PostPEScript not found: $path" -Level WARN
+        return
+    }
+    Write-Log "Running PostPEScript: $path" -ForegroundColor Cyan
+    $global:LASTEXITCODE = 0
+    $ext = [System.IO.Path]::GetExtension($path).ToLower()
+    if ($ext -eq '.cmd' -or $ext -eq '.bat') {
+        cmd.exe /c $path
+    } elseif ($ScriptParams.Count -gt 0) {
+        powershell.exe -ExecutionPolicy Bypass -File $path @ScriptParams
     } else {
-        Write-Log "WARNING: PostPEScript not found: $postScript" -Level WARN
+        powershell.exe -ExecutionPolicy Bypass -File $path
+    }
+    Write-Log "PostPEScript completed with exit code $LASTEXITCODE ($Rel)" -ForegroundColor Cyan
+}
+
+$postEntries = @($machineConfig.PostPEScript | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$peCatalog   = $null
+foreach ($entry in $postEntries) {
+    $entry = ([string]$entry).Trim()
+    if ($entry -match '^(Z:)?\\') {
+        Invoke-PEScript -Rel $entry
+        continue
+    }
+    if ($entry.StartsWith('_')) {
+        Write-Log "Ignored (comment): PostPEScript '$entry'" -ForegroundColor Gray
+        continue
+    }
+
+    # Group name: load the catalogs once, on first use.
+    if (-not $peCatalog) {
+        try {
+            $peCatalog = @{
+                Groups   = Get-Content 'Z:\Control\DeploymentGroups.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                Actions  = Get-Content 'Z:\Control\DeploymentActions.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                Settings = (Get-NDTEffectiveSetting -Machine $machineConfig -SectionCatalog (Get-Content 'Z:\Control\Sections.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)).Settings
+            }
+        } catch {
+            Write-Log "WARNING: could not load the group catalogs for PostPEScript '$entry': $($_.Exception.Message)" -Level WARN
+            $peCatalog = $null
+            continue
+        }
+    }
+    $group = $peCatalog.Groups.PSObject.Properties[$entry]
+    if (-not $group) {
+        Write-Log "WARNING: PostPEScript '$entry' is not a script path and not found in DeploymentGroups.json" -Level WARN
+        continue
+    }
+    Write-Log "PostPEScript group: $entry" -ForegroundColor Cyan
+    foreach ($step in $group.Value.PSObject.Properties) {
+        if ($step.Name.StartsWith('_')) { continue }
+        $action = $peCatalog.Actions.PSObject.Properties[[string]$step.Value.Reference]
+        if (-not $action) {
+            Write-Log "WARNING: step '$($step.Name)' in group '$entry': reference '$($step.Value.Reference)' not found in DeploymentActions.json" -Level WARN
+            continue
+        }
+        if ($action.Value.Type -in 'Reboot', 'AutoLogon', 'WindowsUpdate', 'Pause') {
+            Write-Log "WARNING: step '$($step.Name)' in group '$entry': '$($action.Value.Type)' is not supported in WinPE - skipped" -Level WARN
+            continue
+        }
+        if (-not $action.Value.Script) {
+            Write-Log "WARNING: step '$($step.Name)' in group '$entry': '$($action.Name)' has no Script - skipped" -Level WARN
+            continue
+        }
+        $stepParams = @{}
+        foreach ($paramName in @($action.Value.Parameters)) {
+            if (-not $paramName) { continue }
+            if ($peCatalog.Settings.ContainsKey($paramName)) { $stepParams[$paramName] = $peCatalog.Settings[$paramName] }
+            else { Write-Log "WARNING: parameter '$paramName' not found in machine configuration or any referenced section" -Level WARN }
+        }
+        Invoke-PEScript -Rel ([string]$action.Value.Script) -ScriptParams $stepParams
     }
 }
 

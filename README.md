@@ -91,7 +91,7 @@ The machine boots WinPE (via PXE/WDS, a boot ISO, or `Start-Refresh.ps1`) and lo
 5. All pre-flight checks passed — partitions disk 0 with diskpart (GPT/EFI for UEFI; MBR/active for BIOS).
 6. Applies the OS image to `C:\` with DISM, then creates an empty `C:\temp` if the image has none (application scripts expect it; NDT itself writes nothing there).
 7. Injects OS drivers from `Drivers\OS\<Platform>` whose folder name matches the detected hardware (best-effort, see [Drivers](#drivers)).
-8. Runs the optional `PostPEScript` from the machine's block (PowerShell 5, after the image is applied).
+8. Runs the optional `PostPEScript` entries from the machine's block (one entry or an array, in order; each is a script path or a deployment group name; PowerShell 5, after the image is applied).
 9. Creates the deployment folder `C:\Windows\Temp\DeploymentLogs` on the target (a stale one from a captured image is deleted first; only SYSTEM and Administrators get access) and copies `install2026.ps1` and a `settings.json` (deploy share credentials, local admin password, monitor URL, finish action, start time) into it. NDT writes nothing to `C:\temp`.
 10. Generates `unattend.xml` from the template, replacing placeholders with values from the machine's block (`CustomSettings.json` or `Control/Projects`). An OS can point at its own template via `Unattend` in `OS.json`.
 11. Applies `unattend.xml` to the offline image, runs BCDBoot and reboots.
@@ -311,7 +311,7 @@ The central configuration file. Contains one entry per machine, keyed by MAC add
 | `Install` | `"NO"` disables deployment for this machine (reboot, no disk wipe). Any other value deploys. |
 | `Deploy` | Name of the deploy section to use (default `Deploy`). If its `Share` is another server, the whole deployment after the MAC lookup runs from that share (see [Spreading load across shares](#spreading-load-across-shares)). |
 | `FinishAction` | `DESKTOP` (default), `PROMPT`, `REBOOT`, `SHUTDOWN`, `LOGOFF`; overrides the deploy section. |
-| `PostPEScript` | Share-relative PowerShell 5 script run in WinPE right after the image is applied. |
+| `PostPEScript` | Entry or array of entries run in order in WinPE right after the image is applied (PowerShell 5). An entry starting with `\` or `Z:\` is a share-relative script; any other entry is a `DeploymentGroups.json` group name whose `Script` steps run in WinPE (their `Parameters` are resolved like on first boot; `Reboot`, `AutoLogon`, `WindowsUpdate` and `Pause` steps are skipped with a warning). Entries starting with `_` are comments. A missing script or non-zero exit code is logged and the next one still runs. |
 | any other key | Passed as a script parameter when a `DeploymentActions.json` entry lists it under `Parameters`. |
 
 Merge rule: machine keys always win; sections only fill keys the machine does not set, and between sections the first one in order wins.
