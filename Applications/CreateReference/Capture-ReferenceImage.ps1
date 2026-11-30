@@ -130,8 +130,8 @@ if (Test-Path $dismLog) {
 # Capture exclusions (wimscript.ini format). \Boot, \sources, \NDT-PE and \WinPE-BCD-GUID.txt are the WinPE
 # ramdisk staging written by CreateReference\Install.ps1 (boot.sdi, boot.wim) and Start-Refresh.ps1; on BIOS
 # \Boot is also the system partition's boot folder. bcdboot rebuilds boot files on every deployment, so none of
-# it belongs in the image. \NDT-ReferenceLogs holds
-# the reference-prep logs (CreateReference\Install.ps1, CleanupBeforeSysprep.ps1). The first five lines
+# it belongs in the image. \Windows\Temp\DeploymentLogs holds the logs of the whole reference session
+# (including CreateReference\Install.ps1 and CleanupBeforeSysprep.ps1) and is kept out of the image. The first five lines
 # repeat DISM's built-in defaults, which a custom ConfigFile would otherwise not be guaranteed to keep.
 $dismConfig = Join-Path $env:TEMP 'ndt-capture-wimscript.ini'
 @(
@@ -147,7 +147,7 @@ $dismConfig = Join-Path $env:TEMP 'ndt-capture-wimscript.ini'
     '\sources'
     '\NDT-PE'
     '\WinPE-BCD-GUID.txt'
-    '\NDT-ReferenceLogs'
+    '\Windows\Temp\DeploymentLogs'
 ) | Set-Content -Path $dismConfig -Encoding Unicode
 
 # Build DISM command

@@ -14,9 +14,9 @@ param(
     [string]$CaptureScriptPath = "Z:\Applications\CreateReference\Capture-ReferenceImage.ps1"
 )
 
-# Transcript + copies of the sysprep logs go to a folder in the C: root: Step 1 below wipes Windows\Temp
-# (DeploymentLogs included), so nothing under Temp survives. The capture excludes this folder from the WIM.
-$logDir = 'C:\NDT-ReferenceLogs'
+# Transcript + copies of the sysprep logs go to the deployment log folder, which Step 1 below keeps when it wipes
+# Windows\Temp. The capture excludes this folder from the WIM.
+$logDir = 'C:\Windows\Temp\DeploymentLogs'
 $null = New-Item -Path $logDir -ItemType Directory -Force -ErrorAction SilentlyContinue
 try { Start-Transcript -Path (Join-Path $logDir 'CreateReference-Install.log') -Append -Force | Out-Null } catch { Write-Warning "Could not start transcript: $_" }
 
@@ -89,10 +89,14 @@ Write-Output "Step 1: Preparing for Sysprep..."
 Write-Output "--------------------------------------"
 
 # Clean up temporary files
-Write-Output "Cleaning temporary files..."
+Write-Output "Cleaning temporary files (keeping $logDir)..."
 try {
-    Remove-Item -Path "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -Path "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
+    # $env:TEMP can be C:\Windows\Temp itself (e.g. when run as SYSTEM), so the log folder is skipped in both.
+    foreach ($tempDir in @($env:TEMP, 'C:\Windows\Temp') | Select-Object -Unique) {
+        Get-ChildItem -Path $tempDir -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -ne $logDir } |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Write-Output "  [OK] Temporary files cleaned"
 } catch {
     Write-Warning "  Some temporary files could not be removed: $_"

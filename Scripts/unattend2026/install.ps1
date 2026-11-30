@@ -161,10 +161,8 @@ if ($captureMode) {
         Write-Log "Removing DeployCapture.flag from reference drive..." -ForegroundColor Yellow
         Remove-Item "${referenceDrive}:\DeployCapture.flag" -Force -ErrorAction SilentlyContinue
 
-        # Remove the previous deployment's folder on the reference drive: a baked-in deploy-complete.flag
-        # would make the next machine skip its deployment.
-        Write-Log "Removing ${referenceDrive}:\$deployDirRel from reference drive..." -ForegroundColor Yellow
-        Remove-Item -Path "${referenceDrive}:\$deployDirRel" -Recurse -Force -ErrorAction SilentlyContinue
+        # The reference session's \Windows\Temp\DeploymentLogs is kept (logs); Capture-ReferenceImage.ps1 excludes it from the WIM,
+        # so a deploy-complete.flag in it cannot be baked into the image.
 
         # Remove the WinPE staging files written by CreateReference\Install.ps1 (BCD GUID note, ramdisk boot.wim/boot.sdi)
         # so they are not baked into the WIM. The disk is wiped after capture, so this cannot wait until afterwards.

@@ -16,9 +16,9 @@ $ErrorActionPreference = 'Stop'
 
 #region --- Logging -------------------------------------------------------
 
-# Log folder in the C: root, outside Windows\Temp (the reference prep wipes Temp, DeploymentLogs included).
-# Shared with CreateReference\Install.ps1; the capture excludes it from the WIM.
-$script:LogDir  = 'C:\NDT-ReferenceLogs'
+# Shared deployment log folder; CreateReference\Install.ps1 keeps it when wiping Windows\Temp and the capture
+# excludes it from the WIM.
+$script:LogDir  = 'C:\Windows\Temp\DeploymentLogs'
 $script:LogFile = Join-Path $script:LogDir 'CleanupBeforeSysprep.log'
 $null = New-Item -Path $script:LogDir -ItemType Directory -Force -ErrorAction SilentlyContinue
 
@@ -92,7 +92,6 @@ function Set-CleanMgrRegistryValues {
         'Setup Log Files',
         'System error memory dump files',
         'System error minidump files',
-        'Temporary Files',
         'Temporary Setup Files',
         'Temporary Sync Files',
         'Thumbnail Cache',
