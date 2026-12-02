@@ -73,6 +73,7 @@ Watch-NDTDeployment -Computername srv05
 | `New-NDTComputerTui` | PowerShell 7 terminal form for adding a computer (needs `Microsoft.PowerShell.ConsoleGuiTools`). Add only. |
 | `Get-NDTCatalog` / `Test-NDTComputerEntry` | Read-only helpers for front ends: available OS/sections/groups, and validation + key-overlap check of a proposed entry. |
 | `Get-NDTMachine` / `Get-NDTEffectiveSetting` / `Resolve-NDTMachineOS` / `Resolve-NDTDeploySection` / `Test-NDTInstallDisabled` | Lookups the deploy scripts use at run time: merged machine set, effective settings, OS (machine block, else first referenced section) and deploy-section resolution, and the `Install:NO` guard. |
+| `Invoke-NDTPEGroup` / `Invoke-NDTPEScript` | WinPE runner used by `install.ps1`: runs a deployment group's `Script` steps (or one share script) under PowerShell 5 - for `PostPEScript` entries and for the steps with `"Phase": "WinPE"` that continue a reference-image session (capture, move, wipe) after sysprep. |
 
 ## Per-project machine files
 

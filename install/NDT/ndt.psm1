@@ -2267,6 +2267,200 @@ function Get-NDTEffectiveSetting {
     [PSCustomObject]@{ Settings = $settings; Sections = $loaded; Notes = $notes.ToArray(); Warnings = $warnings.ToArray() }
 }
 
+function ConvertTo-NDTProcessArgument {
+    # Private helper (not exported). Quotes one value for a Windows command line (Start-Process
+    # -ArgumentList joins an array without quoting, so the string is built by hand).
+    param([AllowEmptyString()][string]$Value)
+    $v = $Value -replace '(\\*)"', '$1$1\"'
+    $v = $v -replace '(\\+)$', '$1$1'
+    '"' + $v + '"'
+}
+
+function Invoke-NDTPEScript {
+    <#
+    .SYNOPSIS
+        Runs one share script in WinPE (Windows PowerShell 5.1, or cmd.exe for .cmd/.bat).
+    .DESCRIPTION
+        Used by install.ps1 for PostPEScript entries and by Invoke-NDTPEGroup. The script shares the
+        console (DISM progress stays visible). Returns the exit code, or $null when the script is not found.
+    .PARAMETER Path
+        Share-relative path starting with a backslash, or a drive-qualified path (Z:\...).
+    .PARAMETER ShareRoot
+        Drive the share-relative path is rooted at. Default: Z:
+    .PARAMETER ScriptParams
+        Named parameters passed to a .ps1 script (values are passed as strings).
+    .PARAMETER Log
+        Script block called with (Message, Level); default is the console.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$ShareRoot = 'Z:',
+        [hashtable]$ScriptParams = @{},
+        [scriptblock]$Log
+    )
+    $say = {
+        param([string]$Message, [string]$Level = 'INFO')
+        if ($Log) { $null = & $Log $Message $Level } elseif ($Level -eq 'WARN') { Write-Warning $Message } else { Write-Host $Message }
+    }
+    $full = if ($Path -match '^[A-Za-z]:') { $Path } else { "$ShareRoot$Path" }
+    if (-not (Test-Path -LiteralPath $full)) {
+        & $say "WARNING: script not found: $full" 'WARN'
+        return $null
+    }
+    & $say "Running: $full" 'INFO'
+
+    $ext = [System.IO.Path]::GetExtension($full).ToLower()
+    if ($ext -eq '.cmd' -or $ext -eq '.bat') {
+        $exe     = 'cmd.exe'
+        $cmdArgs = '/c "' + (ConvertTo-NDTProcessArgument $full) + '"'
+    } else {
+        $exe     = 'powershell.exe'
+        $cmdArgs = '-NoProfile -ExecutionPolicy Bypass -File ' + (ConvertTo-NDTProcessArgument $full)
+        foreach ($name in $ScriptParams.Keys) {
+            $cmdArgs += " -$name " + (ConvertTo-NDTProcessArgument ([string]$ScriptParams[$name]))
+        }
+    }
+    $proc = Start-Process -FilePath $exe -ArgumentList $cmdArgs -NoNewWindow -Wait -PassThru
+    $code = [int]$proc.ExitCode
+    & $say "Exit code $code ($Path)" 'INFO'
+    return $code
+}
+
+function Invoke-NDTPEGroup {
+    <#
+    .SYNOPSIS
+        Runs the Script steps of one DeploymentGroups.json group in WinPE (Windows PowerShell 5.1).
+    .DESCRIPTION
+        Shared by install.ps1 for two things: the PostPEScript group entries (run after the image is
+        applied) and the WinPE steps that continue a reference-image session after sysprep (capture,
+        move, wipe). Each step's action is looked up in DeploymentActions.json; its Parameters are
+        resolved from -Settings (the machine's effective settings). Reboot, AutoLogon, WindowsUpdate
+        and Pause steps are skipped with a warning. Output of the scripts goes to the console.
+
+        With -StateFile (install-steps.json of the deployment) completed steps are skipped and each
+        finished step is recorded under the same Group_Step id the first-boot step engine uses.
+        With -WinPEOnly only steps whose action has "Phase": "WinPE" are run.
+        With -StopOnFailure a failing step ends the group (Stopped = $true) unless its action has
+        "ContinueOnError": true, so a later destructive step (wipe) never follows a failed capture.
+    .OUTPUTS
+        PSCustomObject: Found, Ran, Skipped, Failed, Stopped.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$GroupName,
+        [Parameter(Mandatory)]$GroupCatalog,
+        [Parameter(Mandatory)]$ActionCatalog,
+        [Parameter(Mandatory)][hashtable]$Settings,
+        [string]$ShareRoot = 'Z:',
+        [string]$StateFile,
+        [switch]$WinPEOnly,
+        [switch]$StopOnFailure,
+        [scriptblock]$Log,
+        [scriptblock]$OnStep
+    )
+    $say = {
+        param([string]$Message, [string]$Level = 'INFO')
+        if ($Log) { $null = & $Log $Message $Level } elseif ($Level -eq 'WARN') { Write-Warning $Message } else { Write-Host $Message }
+    }
+    $result = [pscustomobject]@{ Found = $false; Ran = 0; Skipped = 0; Failed = 0; Stopped = $false }
+
+    $group = $GroupCatalog.PSObject.Properties[$GroupName]
+    if (-not $group) { return $result }
+    $result.Found = $true
+
+    $completed = @()
+    $details   = @()
+    if ($StateFile -and (Test-Path -LiteralPath $StateFile)) {
+        try {
+            $state     = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
+            $completed = @($state.CompletedSteps | Where-Object { $_ })
+            if ($state.StepDetails) { $details = @($state.StepDetails) }
+        } catch {
+            & $say "WARNING: could not read $StateFile : $($_.Exception.Message)" 'WARN'
+        }
+    }
+
+    # Steps this run is responsible for (for the progress counter).
+    $candidates = @()
+    foreach ($sp in $group.Value.PSObject.Properties) {
+        if ($sp.Name.StartsWith('_')) { continue }
+        $act = $ActionCatalog.PSObject.Properties[[string]$sp.Value.Reference]
+        if ($WinPEOnly -and (-not $act -or (Get-NDTMemberValue -InputObject $act.Value -Name 'Phase') -ne 'WinPE')) { continue }
+        $candidates += "${GroupName}_$($sp.Name)"
+    }
+    $doneCount = @($candidates | Where-Object { $completed -contains $_ }).Count
+
+    & $say "Group: $GroupName" 'INFO'
+    foreach ($sp in $group.Value.PSObject.Properties) {
+        $stepName = $sp.Name
+        if ($stepName.StartsWith('_')) { continue }
+        $stepId = "${GroupName}_$stepName"
+        $ref    = [string]$sp.Value.Reference
+        $desc   = [string]$sp.Value.Description
+        $action = $ActionCatalog.PSObject.Properties[$ref]
+        if (-not $action) {
+            & $say "WARNING: step '$stepName' in group '$GroupName': reference '$ref' not found in DeploymentActions.json" 'WARN'
+            continue
+        }
+        $a = $action.Value
+        if ($WinPEOnly -and (Get-NDTMemberValue -InputObject $a -Name 'Phase') -ne 'WinPE') { continue }
+        if ($completed -contains $stepId) {
+            & $say "[$stepName] $desc - already completed, skipping" 'INFO'
+            $result.Skipped++
+            continue
+        }
+        $type = Get-NDTMemberValue -InputObject $a -Name 'Type'
+        if ($type -in 'Reboot', 'AutoLogon', 'WindowsUpdate', 'Pause') {
+            & $say "WARNING: step '$stepName' in group '$GroupName': '$type' is not supported in WinPE - skipped" 'WARN'
+            continue
+        }
+        $scriptRel = [string](Get-NDTMemberValue -InputObject $a -Name 'Script')
+        if (-not $scriptRel) {
+            & $say "WARNING: step '$stepName' in group '$GroupName': '$ref' has no Script - skipped" 'WARN'
+            continue
+        }
+
+        $scriptParams = @{}
+        foreach ($paramName in @(Get-NDTMemberValue -InputObject $a -Name 'Parameters')) {
+            if (-not $paramName) { continue }
+            if ($Settings.ContainsKey($paramName)) { $scriptParams[$paramName] = $Settings[$paramName] }
+            else { & $say "WARNING: parameter '$paramName' not found in machine configuration or any referenced section" 'WARN' }
+        }
+
+        & $say "[$stepName] $desc" 'INFO'
+        if ($OnStep) { & $OnStep $desc $doneCount $candidates.Count }
+        $code   = Invoke-NDTPEScript -Path $scriptRel -ShareRoot $ShareRoot -ScriptParams $scriptParams -Log $Log
+        $failed = ($null -eq $code) -or ($code -notin 0, 3010, 1641)
+        $result.Ran++
+
+        if ($failed) {
+            $result.Failed++
+            $continueOnError = Get-NDTMemberValue -InputObject $a -Name 'ContinueOnError'
+            if ($StopOnFailure -and $continueOnError -ne $true) {
+                & $say "ERROR: step '$stepName' ($ref) failed - stopping group '$GroupName'" 'ERROR'
+                $result.Stopped = $true
+                return $result
+            }
+            & $say "Step '$stepName' failed - continuing with the next step" 'WARN'
+        }
+
+        $doneCount++
+        if ($StateFile) {
+            $completed += $stepId
+            $details   += @{ StepId = $stepId; Application = $ref }
+            try {
+                @{ CompletedSteps = $completed; StepDetails = $details; LastUpdated = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') } |
+                    ConvertTo-Json | Set-Content -LiteralPath $StateFile -Encoding UTF8 -ErrorAction Stop
+            } catch {
+                # Expected after a step that wiped the disk.
+                & $say "Step state not written ($StateFile): $($_.Exception.Message)" 'INFO'
+            }
+        }
+    }
+    $result
+}
+
 #endregion
 
 function Get-NDTComputer {

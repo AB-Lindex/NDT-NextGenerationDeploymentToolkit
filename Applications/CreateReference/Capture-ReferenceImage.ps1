@@ -2,23 +2,29 @@
 .SYNOPSIS
     Captures a reference image from Windows PE
 .DESCRIPTION
-    This script should be run from Windows PE after sysprep has generalized the system.
-    It will capture the Windows installation to a WIM file.
+    Runs in Windows PE after sysprep has generalized the system, as the "Capture reference image" step of
+    the machine's deployment group (the action has "Phase": "WinPE"). Captures the Windows installation to
+    a WIM file. Moving the WIM and wiping the disk are separate steps of the same group.
+
+    install.ps1 (WinPE) provides the defaults through the environment:
+      NDT_TARGETDRIVE   drive letter of the reference disk as seen from WinPE (e.g. D:)
+      NDT_COMPUTERNAME  the reference machine's Computername from its machine block
 #>
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$false)]
-    [string]$ImageName = "Windows Server 2025",
+    [string]$ImageName = "Windows Server 2025 Reference",
     
     [Parameter(Mandatory=$false)]
     [string]$ImageDescription = "Reference Image - Captured on $(Get-Date -Format 'yyyy-MM-dd')",
     
     [Parameter(Mandatory=$false)]
-    [string]$TargetDrive = "C:",
+    [string]$TargetDrive = $(if ($env:NDT_TARGETDRIVE) { $env:NDT_TARGETDRIVE } else { "C:" }),
     
+    # Default: Z:\Reference\<computername>.wim (the Move Reference Image step uses the same default).
     [Parameter(Mandatory=$false)]
-    [string]$OutputPath = "",
+    [string]$OutputPath = $(if ($env:NDT_COMPUTERNAME) { "Z:\Reference\$($env:NDT_COMPUTERNAME.ToLower()).wim" } else { "" }),
 
     # Scratch directory for DISM temp files. MUST be outside the WinPE RAM disk (X:).
     # Default points to the deployment share so WinPE RAM is not exhausted.
@@ -130,8 +136,11 @@ if (Test-Path $dismLog) {
 # Capture exclusions (wimscript.ini format). \Boot, \sources, \NDT-PE and \WinPE-BCD-GUID.txt are the WinPE
 # ramdisk staging written by CreateReference\Install.ps1 (boot.sdi, boot.wim) and Start-Refresh.ps1; on BIOS
 # \Boot is also the system partition's boot folder. bcdboot rebuilds boot files on every deployment, so none of
-# it belongs in the image. \Windows\Temp\DeploymentLogs holds the logs of the whole reference session
-# (including CreateReference\Install.ps1 and CleanupBeforeSysprep.ps1) and is kept out of the image. The first five lines
+# it belongs in the image. \DeployCapture.flag is the "continue in WinPE" marker: left in place (not deleted)
+# so a failed capture is retried on the next WinPE boot, and kept out of the image so a deployment from it
+# never mistakes itself for a reference session. \Windows\Temp\DeploymentLogs holds the logs of the whole
+# reference session (including CreateReference\Install.ps1 and CleanupBeforeSysprep.ps1) and is kept out of
+# the image. The first five lines
 # repeat DISM's built-in defaults, which a custom ConfigFile would otherwise not be guaranteed to keep.
 $dismConfig = Join-Path $env:TEMP 'ndt-capture-wimscript.ini'
 @(
@@ -147,6 +156,7 @@ $dismConfig = Join-Path $env:TEMP 'ndt-capture-wimscript.ini'
     '\sources'
     '\NDT-PE'
     '\WinPE-BCD-GUID.txt'
+    '\DeployCapture.flag'
     '\Windows\Temp\DeploymentLogs'
 ) | Set-Content -Path $dismConfig -Encoding Unicode
 
@@ -191,43 +201,7 @@ try {
             Write-Output "Image size: $([math]::Round($wimSize, 2)) GB"
         }
 
-        # Move this WIM (only this one) from Reference\ to Operating Systems\. Done before the disk
-        # wipe/shutdown below because wpeutil shutdown does not stop this script immediately.
-        $moveScript = Join-Path (Split-Path $PSScriptRoot -Parent) 'Move Reference Image\install.ps1'
-        if (Test-Path $moveScript) {
-            Write-Output ""
-            Write-Output "Moving captured image to Operating Systems..."
-            $global:LASTEXITCODE = 0
-            & $moveScript -OutputPath $OutputPath
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "  Move failed (exit $LASTEXITCODE) - the image stays in $OutputPath"
-            }
-        } else {
-            Write-Warning "  Move script not found: $moveScript - the image stays in $OutputPath"
-        }
-
-        # ---------------------------------------------------------------
-        # Weekly build: wipe disk 0 and shutdown
-        # We are running in WinPE from the RAM disk (X:) so disk 0 is
-        # not in use and can be safely wiped.  On next power-on the VM
-        # boots from the DVD/ISO, WinPE finds no DeployCapture.flag,
-        # deploys the OS fresh, and the cycle repeats automatically.
-        # ---------------------------------------------------------------
-        Write-Output ""
-        Write-Output "========================================"
-        Write-Output "  Wiping disk and shutting down..."
-        Write-Output "========================================"
-        Write-Output "  Disk 0 will be wiped in 10 seconds."
-        Write-Output "  Next boot from DVD/ISO will deploy a fresh OS."
-
-        Write-Output "  Running diskpart clean on disk 0..."
-        $diskpartScript = "select disk 0`nclean`nexit"
-        $diskpartScript | diskpart
-        Write-Output "  [OK] Disk 0 wiped"
-
-        Write-Output "  Shutting down..."
-        wpeutil shutdown
-
+        exit 0
     } else {
         Write-Error "DISM capture failed with exit code: $dismExitCode"
         Write-Error "Review DISM log for details: $dismLog"
@@ -237,6 +211,3 @@ try {
     Write-Error "Error during image capture: $_"
     exit 1
 }
-
-Write-Output ""
-Write-Output "If you reach this line, wpeutil shutdown did not exit the script."

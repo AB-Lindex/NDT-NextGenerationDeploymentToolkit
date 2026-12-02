@@ -1,9 +1,15 @@
 # Moves ONE captured reference WIM (Reference\ref-<name>.wim) to Operating Systems\ref-<name>\<name>.wim
 # Only the WIM named by -OutputPath is moved; other WIMs in Reference\ may still be captured right now.
+# Runs as a WinPE step after the capture; without -OutputPath it uses the capture's default,
+# Z:\Reference\<computername>.wim ($env:NDT_COMPUTERNAME is set by install.ps1).
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$OutputPath
+    [string]$OutputPath = $(if ($env:NDT_COMPUTERNAME) { "Z:\Reference\$($env:NDT_COMPUTERNAME.ToLower()).wim" } else { "" })
 )
+
+if (-not $OutputPath) {
+    Write-Error 'No -OutputPath given and NDT_COMPUTERNAME is not set'
+    exit 1
+}
 
 $DeployRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $RefPath    = Join-Path $DeployRoot 'Reference'

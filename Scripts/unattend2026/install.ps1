@@ -145,47 +145,13 @@ foreach ($vol in $volumes) {
 }
 
 if ($captureMode) {
-    Write-Log "Running in CAPTURE mode - creating reference image" -ForegroundColor Green
-    Write-Log "Reference Drive: $referenceDrive" -ForegroundColor Cyan
-    Write-Log "Image Name: $($captureConfig.ImageName)" -ForegroundColor Cyan
-    Write-Log "Output Path: $($captureConfig.OutputPath)" -ForegroundColor Cyan
-    Write-Log ""
-
-    $captureScriptPath = "Z:\Applications\CreateReference\Capture-ReferenceImage.ps1"
-    Write-Log "Capture script: $captureScriptPath" -ForegroundColor Gray
-
-    if (Test-Path $captureScriptPath) {
-        # Remove the capture flag before capturing so it is not baked into the WIM.
-        # If left in place, any future deployment using this image would incorrectly
-        # enter capture mode again.
-        Write-Log "Removing DeployCapture.flag from reference drive..." -ForegroundColor Yellow
-        Remove-Item "${referenceDrive}:\DeployCapture.flag" -Force -ErrorAction SilentlyContinue
-
-        # The reference session's \Windows\Temp\DeploymentLogs is kept (logs); Capture-ReferenceImage.ps1 excludes it from the WIM,
-        # so a deploy-complete.flag in it cannot be baked into the image.
-
-        # Remove the WinPE staging files written by CreateReference\Install.ps1 (BCD GUID note, ramdisk boot.wim/boot.sdi)
-        # so they are not baked into the WIM. The disk is wiped after capture, so this cannot wait until afterwards.
-        foreach ($stagedFile in 'WinPE-BCD-GUID.txt', 'sources\boot.wim', 'Boot\boot.sdi') {
-            Remove-Item -Path "${referenceDrive}:\$stagedFile" -Force -ErrorAction SilentlyContinue
-        }
-        # Install.ps1 created C:\sources just for boot.wim. C:\Boot can be the BIOS system partition's own boot folder (bcdboot), so it stays;
-        # Capture-ReferenceImage.ps1 excludes \Boot, \sources and \NDT-PE from the WIM either way.
-        $sourcesDir = "${referenceDrive}:\sources"
-        if ((Test-Path -LiteralPath $sourcesDir) -and -not (Get-ChildItem -LiteralPath $sourcesDir -Force | Select-Object -First 1)) {
-            Remove-Item -LiteralPath $sourcesDir -Force -ErrorAction SilentlyContinue
-        }
-
-        Write-Log "Executing capture script..." -ForegroundColor Green
-        & $captureScriptPath -ImageName $captureConfig.ImageName -OutputPath $captureConfig.OutputPath -TargetDrive "${referenceDrive}:"
-        Write-Log "Capture complete!" -ForegroundColor Green
-    } else {
-        Write-Log "ERROR: Capture script not found at: $captureScriptPath" -Level ERROR
-    }
-    exit 0
+    # CreateReference\Install.ps1 (the sysprep step) wrote the flag just before rebooting into this WinPE.
+    # The rest of the reference session (capture, move, wipe) is not built in here: it is the machine's
+    # own DeploymentGroups steps marked "Phase": "WinPE", run after the configuration is validated below.
+    Write-Log "Reference session: DeployCapture.flag on drive ${referenceDrive}: - the WinPE steps of the machine's deployment groups continue here" -ForegroundColor Green
+} else {
+    Write-Log "Running normal deployment..." -ForegroundColor Cyan
 }
-
-Write-Log "Running normal deployment..." -ForegroundColor Cyan
 # read-host "Press Enter to start deployment..."
 
 # Detect firmware type: 1 = BIOS (Gen 1), 2 = UEFI (Gen 2)
@@ -369,6 +335,72 @@ if ($deployResolved.Settings.MonitorUrl) {
     Write-Log "NDT Monitor    : $script:MonitorUrl" -ForegroundColor Gray
 } else {
     Write-Log 'NDT Monitor    : (no MonitorUrl - progress reporting disabled)' -ForegroundColor Gray
+}
+
+# ------------------------------------------------------------------
+# Running DeploymentGroups steps in WinPE. Shared by the reference-image session below and by the
+# PostPEScript group entries; the runner itself (Invoke-NDTPEGroup / Invoke-NDTPEScript) lives in the
+# NDT module on the share.
+# ------------------------------------------------------------------
+$peLog = { param($Message, $Level) Write-Log $Message -Level $Level }
+
+function Get-PECatalog {
+    param($Machine)
+    try {
+        $sections = Get-Content 'Z:\Control\Sections.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        [pscustomobject]@{
+            Groups   = Get-Content 'Z:\Control\DeploymentGroups.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            Actions  = Get-Content 'Z:\Control\DeploymentActions.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            Settings = (Get-NDTEffectiveSetting -Machine $Machine -SectionCatalog $sections).Settings
+        }
+    } catch {
+        Write-Log "ERROR: could not load the group catalogs from Z:\Control: $($_.Exception.Message)" -Level ERROR
+        $null
+    }
+}
+
+# ------------------------------------------------------------------
+# Reference-image session (DeployCapture.flag, written by CreateReference\Install.ps1 right before it
+# rebooted into this WinPE): walk the machine's DeploymentGroups again and run the steps whose action
+# has "Phase": "WinPE" (capture, move the WIM, wipe the disk). Progress is read from and written to the
+# reference disk's install-steps.json, the same file the first-boot step engine used, so the walk
+# continues where Windows stopped. The disk is never partitioned or re-imaged from here.
+# ------------------------------------------------------------------
+if ($captureMode) {
+    $env:NDT_TARGETDRIVE  = "${referenceDrive}:"
+    $env:NDT_COMPUTERNAME = [string]$machineConfig.Computername
+    $stateFile            = "${referenceDrive}:\$deployDirRel\install-steps.json"
+    Write-Log "Reference drive : $env:NDT_TARGETDRIVE" -ForegroundColor Cyan
+    Write-Log "Step state file : $stateFile $(if (Test-Path $stateFile) { '' } else { '(not found)' })" -ForegroundColor Gray
+
+    $refSteps = 0
+    $refStop  = $false
+    $refCat   = Get-PECatalog -Machine $machineConfig
+    if ($refCat) {
+        foreach ($refGroup in @($machineConfig.DeploymentGroups)) {
+            if ([string]::IsNullOrWhiteSpace($refGroup) -or ([string]$refGroup).StartsWith('_')) { continue }
+            $refResult = Invoke-NDTPEGroup -GroupName ([string]$refGroup) -GroupCatalog $refCat.Groups -ActionCatalog $refCat.Actions `
+                -Settings $refCat.Settings -StateFile $stateFile -WinPEOnly -StopOnFailure -Log $peLog `
+                -OnStep { param($Description, $Done, $Total) Send-PEProgress -Description $Description -Percent ([int](100 * $Done / [Math]::Max($Total, 1))) } |
+                Select-Object -Last 1
+            $refSteps += $refResult.Ran + $refResult.Skipped
+            if ($refResult.Stopped) { $refStop = $true; break }
+        }
+    }
+
+    if ($refStop) {
+        Write-Log 'A WinPE step failed - the reference disk has NOT been wiped. Fix the cause, then reboot to run the remaining steps again.' -Level ERROR
+        Read-Host 'Press Enter to exit'
+        exit 1
+    }
+    if ($refSteps -eq 0) {
+        Write-Log "DeployCapture.flag is present but no step with Phase WinPE was found in the deployment groups of $macAddress." -Level ERROR
+        Write-Log 'Nothing was captured and the disk is untouched. Add the WinPE steps (capture, move, wipe) to the group in DeploymentGroups.json on the share.' -Level ERROR
+        Read-Host 'Press Enter to exit'
+        exit 1
+    }
+    Write-Log 'Reference session finished' -ForegroundColor Green
+    exit 0
 }
 
 # ------------------------------------------------------------------
@@ -574,32 +606,13 @@ if ((Test-Path $osDriverRoot) -and $hardware) {
 # share script; anything else is a DeploymentGroups.json group name whose Script steps run here
 # (Reboot/AutoLogon/WindowsUpdate/Pause steps are skipped - they only make sense on first boot).
 # A missing script or a non-zero exit code is logged and the next entry still runs.
-function Invoke-PEScript {
-    param([string]$Rel, [hashtable]$ScriptParams = @{})
-    $path = if ($Rel -match '^Z:') { $Rel } else { "Z:$Rel" }
-    if (-not (Test-Path $path)) {
-        Write-Log "WARNING: PostPEScript not found: $path" -Level WARN
-        return
-    }
-    Write-Log "Running PostPEScript: $path" -ForegroundColor Cyan
-    $global:LASTEXITCODE = 0
-    $ext = [System.IO.Path]::GetExtension($path).ToLower()
-    if ($ext -eq '.cmd' -or $ext -eq '.bat') {
-        cmd.exe /c $path
-    } elseif ($ScriptParams.Count -gt 0) {
-        powershell.exe -ExecutionPolicy Bypass -File $path @ScriptParams
-    } else {
-        powershell.exe -ExecutionPolicy Bypass -File $path
-    }
-    Write-Log "PostPEScript completed with exit code $LASTEXITCODE ($Rel)" -ForegroundColor Cyan
-}
-
 $postEntries = @($machineConfig.PostPEScript | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-$peCatalog   = $null
+$postCat     = $null
 foreach ($entry in $postEntries) {
     $entry = ([string]$entry).Trim()
     if ($entry -match '^(Z:)?\\') {
-        Invoke-PEScript -Rel $entry
+        Write-Log "PostPEScript script: $entry" -ForegroundColor Cyan
+        $null = Invoke-NDTPEScript -Path $entry -Log $peLog
         continue
     }
     if ($entry.StartsWith('_')) {
@@ -608,50 +621,15 @@ foreach ($entry in $postEntries) {
     }
 
     # Group name: load the catalogs once, on first use.
-    if (-not $peCatalog) {
-        try {
-            $peCatalog = @{
-                Groups   = Get-Content 'Z:\Control\DeploymentGroups.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-                Actions  = Get-Content 'Z:\Control\DeploymentActions.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-                Settings = (Get-NDTEffectiveSetting -Machine $machineConfig -SectionCatalog (Get-Content 'Z:\Control\Sections.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)).Settings
-            }
-        } catch {
-            Write-Log "WARNING: could not load the group catalogs for PostPEScript '$entry': $($_.Exception.Message)" -Level WARN
-            $peCatalog = $null
-            continue
-        }
-    }
-    $group = $peCatalog.Groups.PSObject.Properties[$entry]
-    if (-not $group) {
-        Write-Log "WARNING: PostPEScript '$entry' is not a script path and not found in DeploymentGroups.json" -Level WARN
-        continue
-    }
+    if (-not $postCat) { $postCat = Get-PECatalog -Machine $machineConfig }
+    if (-not $postCat) { continue }
     Write-Log "PostPEScript group: $entry" -ForegroundColor Cyan
-    foreach ($step in $group.Value.PSObject.Properties) {
-        if ($step.Name.StartsWith('_')) { continue }
-        $action = $peCatalog.Actions.PSObject.Properties[[string]$step.Value.Reference]
-        if (-not $action) {
-            Write-Log "WARNING: step '$($step.Name)' in group '$entry': reference '$($step.Value.Reference)' not found in DeploymentActions.json" -Level WARN
-            continue
-        }
-        if ($action.Value.Type -in 'Reboot', 'AutoLogon', 'WindowsUpdate', 'Pause') {
-            Write-Log "WARNING: step '$($step.Name)' in group '$entry': '$($action.Value.Type)' is not supported in WinPE - skipped" -Level WARN
-            continue
-        }
-        if (-not $action.Value.Script) {
-            Write-Log "WARNING: step '$($step.Name)' in group '$entry': '$($action.Name)' has no Script - skipped" -Level WARN
-            continue
-        }
-        $stepParams = @{}
-        foreach ($paramName in @($action.Value.Parameters)) {
-            if (-not $paramName) { continue }
-            if ($peCatalog.Settings.ContainsKey($paramName)) { $stepParams[$paramName] = $peCatalog.Settings[$paramName] }
-            else { Write-Log "WARNING: parameter '$paramName' not found in machine configuration or any referenced section" -Level WARN }
-        }
-        Invoke-PEScript -Rel ([string]$action.Value.Script) -ScriptParams $stepParams
+    $postResult = Invoke-NDTPEGroup -GroupName $entry -GroupCatalog $postCat.Groups -ActionCatalog $postCat.Actions `
+        -Settings $postCat.Settings -Log $peLog | Select-Object -Last 1
+    if (-not $postResult.Found) {
+        Write-Log "WARNING: PostPEScript '$entry' is not a script path and not found in DeploymentGroups.json" -Level WARN
     }
 }
-
 # Copy and prepare install2026.ps1 with deployment share mapping
 & "Z:\Scripts\Unattend2026\Copy-Install.ps1" -DeployDir $deployDir
 

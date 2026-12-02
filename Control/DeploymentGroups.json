@@ -101,6 +101,18 @@
     "Step40": {
       "Description": "Reference deployment",
       "Reference": "ReferenceImage"
+    },
+    "Step50": {
+      "Description": "Capture reference image",
+      "Reference": "Capture Reference Image"
+    },
+    "Step60": {
+      "Description": "Move reference image to Operating Systems",
+      "Reference": "Move Reference Image"
+    },
+    "Step70": {
+      "Description": "Wipe disk and shut down",
+      "Reference": "Wipe Disk"
     }
   },
   "Deployment": {

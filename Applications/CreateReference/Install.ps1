@@ -121,16 +121,14 @@ Write-Output ""
 Write-Output "Step 2: Preparing automation flag..."
 Write-Output "--------------------------------------"
 
-# The flag file signals WinPE to run capture instead of deployment. It is only written right
+# The flag file marks "continue in WinPE": WinPE (install.ps1) sees it on the reference disk and runs the
+# deployment group's WinPE steps (capture, move, wipe) instead of deploying. It is only written right
 # before the reboot (Step 7) so a failure in any earlier step cannot leave a stale flag behind
 # that would hijack the next WinPE boot of this machine.
 $captureFlagFile = "C:\DeployCapture.flag"
 $captureFlagContent = @{
-    Action = "Capture"
-    CaptureScript = "Z:\Applications\CreateReference\Capture-ReferenceImage.ps1"
+    Action = "ContinueInWinPE"
     CreatedDate = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    ImageName = "Windows Server 2025 Reference"
-    OutputPath = "Z:\Reference\$($env:COMPUTERNAME.ToLower()).wim"
 }
 
 # Remove a stale flag from a previously failed run
@@ -264,8 +262,8 @@ Write-Output "The system will:"
 Write-Output "  1. Generalize with Sysprep (/quit - no reboot yet)"
 Write-Output "  2. Configure BCD after sysprep so nothing can wipe it"
 Write-Output "  3. Reboot - Windows Boot Manager boots WinPE from local disk"
-Write-Output "  4. WinPE detects DeployCapture.flag and runs capture"
-Write-Output "  5. Reference WIM is saved; BCD entry is removed"
+Write-Output "  4. WinPE sees DeployCapture.flag and continues the group's WinPE steps (DeploymentGroups.json)"
+Write-Output "  5. Capture, move the WIM to Operating Systems, wipe the disk and shut down"
 Write-Output ""
 Write-Output "NO MANUAL INTERVENTION REQUIRED."
 Write-Output ""
@@ -353,7 +351,7 @@ try {
     Write-RefLog "Could not create capture flag file: $_"
     exit 1
 }
-Write-RefLog "  Rebooting in 10 seconds. WinPE capture will run automatically."
+Write-RefLog "  Rebooting in 10 seconds. WinPE continues with the capture steps automatically."
 Start-Sleep -Seconds 10
 try { Stop-Transcript | Out-Null } catch { }
 Restart-Computer -Force

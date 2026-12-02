@@ -276,6 +276,21 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         continue
     }
     
+    # A step whose action says "Phase": "WinPE" is run by WinPE (install.ps1) after the reboot that the
+    # previous step (CreateReference\Install.ps1: sysprep + DeployCapture.flag) already started. Windows
+    # stops here and waits for it; without the flag nothing is rebooting into WinPE, so fail loudly.
+    if ($stepSection.Phase -eq 'WinPE') {
+        $peFlag = Join-Path $env:SystemDrive 'DeployCapture.flag'
+        if (-not (Test-Path -LiteralPath $peFlag)) {
+            Write-Log "Step '$stepName' runs in WinPE, but $peFlag is missing - the previous step did not prepare the reboot into WinPE" -Level ERROR
+            Send-NDTProgress -Status 'Failed' -Description $description -Group $deploymentGroupName -StepId $uniqueStepId -Completed $completedSteps.Count -Total $totalStepCount
+            exit 1
+        }
+        Write-Log "Step '$stepName' continues in WinPE - waiting for the reboot (exit 3010)" -ForegroundColor Yellow
+        Send-NDTProgress -Status 'Rebooting' -Description 'Continuing in WinPE' -Group $deploymentGroupName -StepId $uniqueStepId -Completed $completedSteps.Count -Total $totalStepCount
+        exit 3010
+    }
+
     # Check if this is a Pause action
     if ($stepSection.Type -eq 'Pause') {
         Write-Log 'Pausing deployment...' -ForegroundColor Yellow

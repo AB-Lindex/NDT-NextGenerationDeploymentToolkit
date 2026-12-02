@@ -3,6 +3,25 @@
     "Script": "\\Applications\\CreateReference\\Install.ps1",
     "PowerShell": "powershell5"
   },
+  "Capture Reference Image": {
+    "Description": "Capture the generalized reference disk to a WIM (runs in WinPE)",
+    "Phase": "WinPE",
+    "Script": "\\Applications\\CreateReference\\Capture-ReferenceImage.ps1",
+    "Parameters": ["ImageName", "OutputPath"],
+    "ContinueOnError": false
+  },
+  "Move Reference Image": {
+    "Description": "Move the captured WIM to Operating Systems (runs in WinPE)",
+    "Phase": "WinPE",
+    "Script": "\\Applications\\Move Reference Image\\install.ps1",
+    "Parameters": ["OutputPath"],
+    "ContinueOnError": true
+  },
+  "Wipe Disk": {
+    "Description": "Wipe disk 0 and shut down (runs in WinPE)",
+    "Phase": "WinPE",
+    "Script": "\\Applications\\CreateReference\\Wipe-Disk.ps1"
+  },
   "Admin password never expires": {
     "Script": "\\Applications\\AdminPasswordNeverExpire\\Install-Local.ps1"
   },
