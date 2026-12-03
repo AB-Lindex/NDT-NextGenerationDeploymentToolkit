@@ -536,7 +536,7 @@ See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 
 ## In progress / planned / done
 
-- Reference image creation - Done
+- Reference image creation - Done for servers
 - Build script to set up the NDT server - Done
 - Create Pause step, just like MDT - Done
 - Create an F8 similar solution in PE - Done(ish)
@@ -548,4 +548,8 @@ See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 - Deployment monitoring (NDT Monitor, Watch-NDTDeployment) - Done
 - Hardware detection - Done
 - Terminal form for adding computers (New-NDTComputerTui) - Done
-- User-state backup/restore for in-place refresh - Not planned yet
+- Reference creation for Windows 11 - In progress
+- multiple .json files for machine entries - Done
+- Task Sequence simular steps in PE after wim apply - Done
+- Task Sequence simular steps in PE in capture environment - Done
+
