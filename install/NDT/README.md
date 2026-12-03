@@ -61,7 +61,7 @@ Watch-NDTDeployment -Computername srv05
 
 | Command | Purpose |
 |---|---|
-| `Install-NDT` | Bootstrap a new deployment share (download code, stamp credentials, create SMB share, install the monitor). |
+| `Install-NDT` | Bootstrap a new deployment share (download code, stamp credentials, create SMB share, give the deploy account NTFS Read on the share and Modify on `Operating Systems`, `Reference` and `Logs\progress`, install the monitor). |
 | `Update-NDT` | In-place upgrade that refreshes code while preserving Control config, credentials, WIMs, certificates, and logs. |
 | `Install-NDTMonitor` | Install the NDT Monitor IIS progress web service (idempotent). |
 | `New-NDTPEImage` | Build the WinPE boot WIM, two bootable ISOs (Gen 1 hybrid + Gen 2 UEFI no-prompt), inject drivers, and update the WDS boot image. Switches: `-SkipISO`, `-SkipWDS`, `-RegisterOnly`, `-DriverPath`, `-DeploySection`, `-RootCACertName`, `-PS7` (experimental). |

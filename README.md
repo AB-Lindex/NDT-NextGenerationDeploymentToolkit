@@ -484,7 +484,7 @@ The module also lives on the share (`install\NDT`) and is imported by WinPE, the
 
 | Command | Purpose |
 |---|---|
-| `Install-NDT` | Bootstrap a new share: download code, stamp the `Deploy` section, create the SMB share (deploy account Full, Everyone revoked), install the monitor. |
+| `Install-NDT` | Bootstrap a new share: download code, stamp the `Deploy` section, create the SMB share (deploy account Full, Everyone revoked, deploy account NTFS Read on the share and Modify on `Operating Systems`, `Reference` and `Logs\progress`), install the monitor. |
 | `Update-NDT` | In-place upgrade of code; see [Updating NDT](#updating-ndt). |
 | `Install-NDTMonitor` | Install the NDT Monitor IIS service (idempotent). |
 | `New-NDTPEImage` | Build the WinPE WIM and both ISOs, inject drivers, update the WDS boot image (`-SkipISO`, `-SkipWDS`, `-RegisterOnly`, `-DriverPath`, `-RootCACertName`, `-PS7`). |

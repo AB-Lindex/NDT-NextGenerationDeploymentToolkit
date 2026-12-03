@@ -385,6 +385,35 @@ function Install-NDT {
     }
     #endregion
 
+    #region -- NTFS permissions --------------------------------------------------
+    # The share permission alone is not enough: the deploy account needs NTFS Read everywhere, and Modify
+    # (incl. delete) where deployments write: 'Operating Systems' and 'Reference' (capture, move/replace a
+    # WIM) and 'Logs\progress'. Without this, access depends on who happened to create each folder
+    # (CREATOR OWNER inheritance). (OI)(CI) inherits to subfolders; /T also updates existing children,
+    # /C continues past files it cannot change.
+    $progressFolder = Join-Path $LocalPath 'Logs\progress'
+    if (-not (Test-Path -LiteralPath $progressFolder)) {
+        New-Item -ItemType Directory -Path $progressFolder -Force | Out-Null
+    }
+    $ntfsGrants = @(
+        @{ Path = $LocalPath;                                  Right = 'RX'; Name = 'Read' }
+        @{ Path = (Join-Path $LocalPath 'Operating Systems');  Right = 'M';  Name = 'Modify' }
+        @{ Path = (Join-Path $LocalPath 'Reference');          Right = 'M';  Name = 'Modify' }
+        @{ Path = $progressFolder;                             Right = 'M';  Name = 'Modify' }
+    )
+    foreach ($grant in $ntfsGrants) {
+        if (-not (Test-Path -LiteralPath $grant.Path)) { continue }
+        if ($PSCmdlet.ShouldProcess($grant.Path, "Grant $($grant.Name) (NTFS) to '$DeployUsername'")) {
+            $null = & icacls.exe $grant.Path /grant "${DeployUsername}:(OI)(CI)$($grant.Right)" /T /C 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                Write-Verbose "Granted $($grant.Name) on '$($grant.Path)' (and subfolders) to '$DeployUsername'."
+            } else {
+                Write-Warning "icacls could not grant $($grant.Name) on '$($grant.Path)' to '$DeployUsername' (exit code $LASTEXITCODE). Set it manually."
+            }
+        }
+    }
+    #endregion
+
     #region -- NDT Monitor (IIS progress web service) ----------------------------
     if ($SkipMonitor) {
         Write-Verbose 'NDT Monitor installation skipped (-SkipMonitor).'
