@@ -127,7 +127,6 @@ function Send-PEProgress {
 
 Write-Log "Checking for capture mode..." -ForegroundColor Cyan
 $captureMode = $false
-$captureConfig = $null
 $referenceDrive = $null
 
 $volumes = Get-Volume | Where-Object {$_.DriveLetter -and $_.FileSystemLabel -ne "System Reserved"}
@@ -137,7 +136,6 @@ foreach ($vol in $volumes) {
     Write-Log "  Checking $flagFile" -ForegroundColor Gray
     if (Test-Path $flagFile) {
         Write-Log "Capture mode detected on drive $($vol.DriveLetter):" -ForegroundColor Yellow
-        $captureConfig = Get-Content $flagFile -Raw | ConvertFrom-Json
         $referenceDrive = $vol.DriveLetter
         $captureMode = $true
         break

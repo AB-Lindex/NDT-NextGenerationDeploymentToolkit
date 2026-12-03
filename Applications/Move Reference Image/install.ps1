@@ -37,4 +37,9 @@ if (-not (Test-Path $osDir)) {
 
 $dest = Join-Path $osDir $newName
 Write-Output "Moving $($wim.FullName) -> $dest"
-Move-Item -LiteralPath $wim.FullName -Destination $dest -Force
+# Move-Item -Force does not reliably overwrite an existing file on an SMB share in WinPE PowerShell 5
+if (Test-Path -LiteralPath $dest) {
+    Write-Output "Replacing existing image: $dest"
+    Remove-Item -LiteralPath $dest -Force -ErrorAction Stop
+}
+Move-Item -LiteralPath $wim.FullName -Destination $dest -ErrorAction Stop

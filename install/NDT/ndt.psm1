@@ -2425,7 +2425,7 @@ function Invoke-NDTPEGroup {
         foreach ($paramName in @(Get-NDTMemberValue -InputObject $a -Name 'Parameters')) {
             if (-not $paramName) { continue }
             if ($Settings.ContainsKey($paramName)) { $scriptParams[$paramName] = $Settings[$paramName] }
-            else { & $say "WARNING: parameter '$paramName' not found in machine configuration or any referenced section" 'WARN' }
+            else { & $say "  parameter '$paramName' not set in machine configuration or any referenced section - using the script default" 'INFO' }
         }
 
         & $say "[$stepName] $desc" 'INFO'
