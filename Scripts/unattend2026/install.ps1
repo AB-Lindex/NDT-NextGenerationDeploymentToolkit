@@ -373,6 +373,9 @@ if ($captureMode) {
 
     $refSteps = 0
     $refStop  = $false
+    if (@($machineConfig.PostPEScript | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not ([string]$_).StartsWith('_') }).Count -gt 0) {
+        Write-Log 'PostPEScript is not run in a reference session (it runs after an image is applied). Use a DeploymentGroups group with "Phase": "WinPE" actions instead.' -ForegroundColor Yellow
+    }
     $refCat   = Get-PECatalog -Machine $machineConfig
     if ($refCat) {
         foreach ($refGroup in @($machineConfig.DeploymentGroups)) {

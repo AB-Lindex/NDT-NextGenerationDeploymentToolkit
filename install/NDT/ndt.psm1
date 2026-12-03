@@ -2433,7 +2433,10 @@ function Invoke-NDTPEGroup {
             continue
         }
         $a = $action.Value
-        if ($WinPEOnly -and (Get-NDTMemberValue -InputObject $a -Name 'Phase') -ne 'WinPE') { continue }
+        if ($WinPEOnly -and (Get-NDTMemberValue -InputObject $a -Name 'Phase') -ne 'WinPE') {
+            & $say "[$stepName] $desc - skipped: action '$ref' has no `"Phase`": `"WinPE`" (not run in WinPE; it runs on first boot if group '$GroupName' is in DeploymentGroups)" 'INFO'
+            continue
+        }
         if ($completed -contains $stepId) {
             & $say "[$stepName] $desc - already completed, skipping" 'INFO'
             $result.Skipped++
