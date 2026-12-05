@@ -2434,7 +2434,13 @@ function Invoke-NDTPEGroup {
         }
         $a = $action.Value
         if ($WinPEOnly -and (Get-NDTMemberValue -InputObject $a -Name 'Phase') -ne 'WinPE') {
-            & $say "[$stepName] $desc - skipped: action '$ref' has no `"Phase`": `"WinPE`" (not run in WinPE; it runs on first boot if group '$GroupName' is in DeploymentGroups)" 'INFO'
+            # Not a WinPE step, so it is never run here. Say whether the first-boot engine already did it.
+            # Not counted in Skipped: that counter is the number of WinPE steps handled (install.ps1 errors out at 0).
+            if ($completed -contains $stepId) {
+                & $say "[$stepName] $desc - already completed in Windows (recorded in install-steps.json)" 'INFO'
+            } else {
+                & $say "[$stepName] $desc - not completed in install-steps.json, but not run in WinPE: action '$ref' has no `"Phase`": `"WinPE`" (it runs on first boot if group '$GroupName' is in DeploymentGroups)" 'INFO'
+            }
             continue
         }
         if ($completed -contains $stepId) {

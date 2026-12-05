@@ -50,6 +50,61 @@ function Write-ScriptOutput {
     }
 }
 
+# Runs a script in its own console window hosted by conhost.exe instead of the shared (Windows Terminal) console.
+# Sysprep removes the Windows Terminal package, which kills every process attached to its console; a step that
+# runs sysprep (reference image creation) survives when it owns its console. conhost.exe passes neither output
+# nor the exit code back, so the child tees its output to a file (read here while it runs) and writes its exit
+# code to another. Parameters travel as JSON in an environment variable (simple values and arrays only).
+# Sets $global:LASTEXITCODE; a child that ends without writing an exit code counts as failed.
+function Invoke-ConhostScript {
+    param(
+        [Parameter(Mandatory)][string]$HostExe,
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [hashtable]$ScriptParams = @{}
+    )
+    $id       = [guid]::NewGuid().ToString('N')
+    $outFile  = Join-Path $DeployDir "conhost-$id.out"
+    $codeFile = Join-Path $DeployDir "conhost-$id.code"
+    $env:NDT_CH_SCRIPT = $ScriptPath
+    $env:NDT_CH_OUT    = $outFile
+    $env:NDT_CH_CODE   = $codeFile
+    $env:NDT_CH_PARAMS = if ($ScriptParams.Count -gt 0) { $ScriptParams | ConvertTo-Json -Compress } else { '' }
+
+    # No double quotes inside: the whole thing is passed as one quoted -Command argument.
+    $childCommand = '$p=@{}; if($env:NDT_CH_PARAMS){ (ConvertFrom-Json $env:NDT_CH_PARAMS).PSObject.Properties | ForEach-Object { $p[$_.Name]=$_.Value } }; ' +
+                    '$global:LASTEXITCODE=0; & $env:NDT_CH_SCRIPT @p *>&1 | Tee-Object -FilePath $env:NDT_CH_OUT -Append; ' +
+                    'Set-Content -Path $env:NDT_CH_CODE -Value $LASTEXITCODE'
+    $conhostArgs = @($HostExe, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $childCommand + '"'))
+
+    $state = @{ Seen = 0 }
+    $drain = {
+        if (Test-Path -LiteralPath $outFile) {
+            $lines = @(Get-Content -LiteralPath $outFile -ErrorAction SilentlyContinue)
+            for ($i = $state.Seen; $i -lt $lines.Count; $i++) {
+                if ("$($lines[$i])".Trim()) { Write-Log "  | $($lines[$i])" }
+            }
+            $state.Seen = $lines.Count
+        }
+    }
+    try {
+        $proc = Start-Process -FilePath "$env:SystemRoot\System32\conhost.exe" -ArgumentList $conhostArgs -PassThru
+        while (-not $proc.HasExited) {
+            & $drain
+            Start-Sleep -Milliseconds 500
+        }
+        & $drain
+        if (Test-Path -LiteralPath $codeFile) {
+            $global:LASTEXITCODE = [int](Get-Content -LiteralPath $codeFile -Raw).Trim()
+        } else {
+            Write-Log 'The conhost window ended without reporting an exit code (the process was killed).' -Level ERROR
+            $global:LASTEXITCODE = 1
+        }
+    } finally {
+        'NDT_CH_SCRIPT', 'NDT_CH_OUT', 'NDT_CH_CODE', 'NDT_CH_PARAMS' | ForEach-Object { Remove-Item -Path "Env:$_" -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $outFile, $codeFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # Send a progress update to the NDT Monitor HTTP service.
 # Silently ignored if the monitor is unavailable — never blocks deployment.
 function Send-NDTProgress {
@@ -500,6 +555,10 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
     $scriptExtension = [System.IO.Path]::GetExtension($scriptPath).ToLower()
     if ($scriptExtension -eq ".cmd" -or $scriptExtension -eq ".bat") {
         $runtime = "cmd.exe"
+    } elseif ($psVersion -eq "powershell5-conhost") {
+        $runtime = "Windows PowerShell 5.1 (own conhost window)"
+    } elseif ($psVersion -eq "pwsh-conhost") {
+        $runtime = "PowerShell 7 (own conhost window)"
     } elseif ($psVersion -eq "powershell5") {
         $runtime = "Windows PowerShell 5.1"
     } else {
@@ -540,6 +599,10 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
             if ($scriptExtension -eq ".cmd" -or $scriptExtension -eq ".bat") {
                 # Run with cmd.exe (no parameter support for batch files)
                 cmd.exe /c $fullScriptPath *>&1 | Write-ScriptOutput
+            } elseif ($psVersion -in 'powershell5-conhost', 'pwsh-conhost') {
+                # Own conhost window (see Invoke-ConhostScript); sets $global:LASTEXITCODE
+                $hostExe = if ($psVersion -eq 'pwsh-conhost') { [System.Environment]::ProcessPath } else { 'powershell.exe' }
+                Invoke-ConhostScript -HostExe $hostExe -ScriptPath $fullScriptPath -ScriptParams $scriptParams
             } elseif ($psVersion -eq "powershell5") {
                 # Run with Windows PowerShell 5.1
                 if ($scriptParams.Count -gt 0) {

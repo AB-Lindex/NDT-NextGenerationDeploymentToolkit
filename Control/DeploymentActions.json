@@ -1,7 +1,7 @@
 {
   "ReferenceImage": {
     "Script": "\\Applications\\CreateReference\\Install.ps1",
-    "PowerShell": "powershell5"
+    "PowerShell": "powershell5-conhost"
   },
   "Capture Reference Image": {
     "Description": "Capture the generalized reference disk to a WIM (runs in WinPE)",
