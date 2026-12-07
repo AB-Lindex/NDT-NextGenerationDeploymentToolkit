@@ -78,19 +78,22 @@ $script:PEComputername = $null
 function Send-PEProgress {
     param(
         [string]$Description,
-        [int]$Percent = 0
+        [int]$Percent = 0,
+        [string]$Status = 'WinPE',
+        [int]$Completed = 0,
+        [int]$Total = 0
     )
     if (-not $script:MonitorUrl) { return }
     $body = @{
         Computername = $script:PEComputername
         MAC          = $script:PEMac
         Phase        = 'WinPE'
-        Status       = 'WinPE'
+        Status       = $Status
         Description  = $Description
         Group        = 'WinPE'
         StepId       = ''
-        Completed    = 0
-        Total        = 0
+        Completed    = $Completed
+        Total        = $Total
         Percent      = $Percent
         Timestamp    = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
     } | ConvertTo-Json -Compress
@@ -378,11 +381,30 @@ if ($captureMode) {
     }
     $refCat   = Get-PECatalog -Machine $machineConfig
     if ($refCat) {
-        foreach ($refGroup in @($machineConfig.DeploymentGroups)) {
-            if ([string]::IsNullOrWhiteSpace($refGroup) -or ([string]$refGroup).StartsWith('_')) { continue }
+        # Progress is reported over the whole deployment (Windows steps + WinPE steps) so the bar continues
+        # where the first-boot engine left it and ends at 100 %. The last WinPE step (wipe) shuts WinPE down,
+        # so "Done" is posted before it starts.
+        $refGroups = @($machineConfig.DeploymentGroups | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not ([string]$_).StartsWith('_') })
+        $refTotal  = 0
+        foreach ($rg in $refGroups) {
+            $rgDef = $refCat.Groups.PSObject.Properties[[string]$rg]
+            if ($rgDef) { $refTotal += @($rgDef.Value.PSObject.Properties | Where-Object { -not $_.Name.StartsWith('_') }).Count }
+        }
+        foreach ($refGroup in $refGroups) {
+            $isLastGroup = ([string]$refGroup -eq [string]$refGroups[-1])
             $refResult = Invoke-NDTPEGroup -GroupName ([string]$refGroup) -GroupCatalog $refCat.Groups -ActionCatalog $refCat.Actions `
                 -Settings $refCat.Settings -StateFile $stateFile -WinPEOnly -StopOnFailure -Log $peLog `
-                -OnStep { param($Description, $Done, $Total) Send-PEProgress -Description $Description -Percent ([int](100 * $Done / [Math]::Max($Total, 1))) } |
+                -OnStep {
+                    param($Description, $Done, $Total)
+                    $refDone = 0
+                    try { $refDone = @((Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json).CompletedSteps | Where-Object { $_ }).Count } catch { $refDone = 0 }
+                    $refTotalNow = [Math]::Max($refTotal, $refDone + 1)
+                    if ($isLastGroup -and $Done -ge ($Total - 1)) {
+                        Send-PEProgress -Description "Reference image captured - $Description" -Status 'Done' -Percent 100 -Completed $refTotalNow -Total $refTotalNow
+                    } else {
+                        Send-PEProgress -Description $Description -Percent ([int][Math]::Min(99, [Math]::Round(100 * $refDone / $refTotalNow))) -Completed $refDone -Total $refTotalNow
+                    }
+                } |
                 Select-Object -Last 1
             $refSteps += $refResult.Ran + $refResult.Skipped
             if ($refResult.Stopped) { $refStop = $true; break }
@@ -390,16 +412,19 @@ if ($captureMode) {
     }
 
     if ($refStop) {
+        Send-PEProgress -Description 'A WinPE step failed - the reference disk has NOT been wiped' -Status 'Failed' -Percent 0
         Write-Log 'A WinPE step failed - the reference disk has NOT been wiped. Fix the cause, then reboot to run the remaining steps again.' -Level ERROR
         Read-Host 'Press Enter to exit'
         exit 1
     }
     if ($refSteps -eq 0) {
+        Send-PEProgress -Description 'No WinPE step found in the deployment groups' -Status 'Failed' -Percent 0
         Write-Log "DeployCapture.flag is present but no step with Phase WinPE was found in the deployment groups of $macAddress." -Level ERROR
         Write-Log 'Nothing was captured and the disk is untouched. Add the WinPE steps (capture, move, wipe) to the group in DeploymentGroups.json on the share.' -Level ERROR
         Read-Host 'Press Enter to exit'
         exit 1
     }
+    Send-PEProgress -Description 'Reference image captured' -Status 'Done' -Percent 100 -Completed $refTotal -Total $refTotal
     Write-Log 'Reference session finished' -ForegroundColor Green
     exit 0
 }

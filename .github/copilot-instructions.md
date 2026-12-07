@@ -51,8 +51,6 @@ Deploy2026/                        ← root of the SMB share (\\dc01.corp.dev\De
 │   ├── Import-NDTModule.ps1       ← dot-sourced by the deploy scripts: imports the NDT module from the share (`install\NDT`), throws if missing (run Update-NDT)
 │   ├── Copy-Install.ps1           ← drops install2026.ps1 + settings.json into the deployment folder (-DeployDir)
 │   ├── Start-Refresh.ps1          ← in-OS launcher: validates MAC/OS/WIM, stages boot2026.iso PE to C:\NDT-PE, one-shot ramdisk BCD entry, reboots into the normal WinPE install.ps1 flow (re-image in place)
-│   ├── wds/
-│   │   └── nuke-wds.ps1           ← WDS reset utility (stop, wipe RemoteInstall, reinit, add WIM)
 │   └── WindowsPE/
 │       ├── Unattend.xml           ← WinPE auto-run unattend (wpeinit → install.ps1)
 │       └── Deploy/

@@ -178,7 +178,7 @@ An IIS web service that gives centralised, live deployment progress (the MDT mon
 | `GET /progress` | All machines as a JSON array |
 | `GET /progress?name=<computername>` | One machine |
 
-- Progress is reported from both phases: `Phase: WinPE` by `install.ps1` and `Phase: Windows` by `Install-NDT.ps1` (step-based percentage, plus `Rebooting`, `Paused`, `Failed`, `Done`).
+- Progress is reported from both phases: `Phase: WinPE` by `install.ps1` and `Phase: Windows` by `Install-NDT.ps1` (step-based percentage, plus `Rebooting`, `Paused`, `Failed`, `Done`). A reference-image session continues the same percentage through its WinPE steps (capture, move, wipe) and ends with `Done` (100%) from WinPE, posted before the wipe step because that step shuts WinPE down; a failing WinPE step posts `Failed`.
 - Data lives in `Logs\progress\`: `<Computername>.json` (latest state) and `audit-<date>.jsonl` (append-only daily history). Machines are keyed by computer name because a VM's MAC can change.
 - Reporting is **best-effort**: it retries a few times, never blocks a deployment, and is silently disabled when `MonitorUrl` is absent from the deploy section. No credentials are stored in progress data.
 - JSON only (no XML), so the service is not exposed to the XXE problem of the MDT monitor.
@@ -273,8 +273,7 @@ Deploy2026/
 │       ├── Import-NDTModule.ps1  # Dot-sourced by the deploy scripts: imports the NDT module from the share (install\NDT)
 │       ├── Copy-Install.ps1      # Copies install2026.ps1 and creates settings.json in the deployment folder
 │       ├── Start-Refresh.ps1     # Run from inside Windows: stages WinPE, one-shot BCD entry, reboots to re-image in place
-│       ├── WindowsPE/            # Files baked into the boot image (Unattend.xml, Deploy\install.ps1 launcher)
-│       └── wds/nuke-wds.ps1      # WDS reset utility
+│       └── WindowsPE/            # Files baked into the boot image (Unattend.xml, Deploy\install.ps1 launcher)
 ├── Scripts/MDT Scripts/          # Legacy MDT scripts, kept for reference only
 └── install/
     ├── NDT/                      # The PowerShell module (published to the PowerShell Gallery; also imported by the deploy scripts from the share)
