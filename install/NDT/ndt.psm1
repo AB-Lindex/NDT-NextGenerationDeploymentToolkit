@@ -2236,6 +2236,86 @@ function Resolve-NDTMachineOS {
     $null
 }
 
+function Resolve-NDTSharePath {
+    <#
+    .SYNOPSIS
+        Full path of a share-relative path from a control file (e.g. \Applications\App\install.ps1).
+    .DESCRIPTION
+        Control files hold backslash-rooted share-relative paths; a leading Z: (the drive the share is
+        mapped to during deployment) is accepted and ignored. A path on any other drive is already a full
+        path and is returned unchanged. Pure string handling: the drive does not have to exist. Returns
+        $null for an empty path.
+    .PARAMETER LocalPath
+        Root of the NDT deployment share (Z:\ during deployment). Default: C:\Deploy2026
+    .EXAMPLE
+        Resolve-NDTSharePath '\Applications\App\install.ps1' -LocalPath Z:\    # Z:\Applications\App\install.ps1
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory, Position = 0)][AllowNull()][AllowEmptyString()][string]$Path,
+        [string]$LocalPath = 'C:\Deploy2026'
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    $p = $Path.Trim()
+    if ($p -match '^[A-Za-z]:' -and $p -notmatch '^Z:') { return $p }
+    $relative = ($p -replace '^Z:', '').TrimStart('\', '/')
+    $LocalPath.TrimEnd('\') + '\' + $relative
+}
+
+function Resolve-NDTOsImage {
+    <#
+    .SYNOPSIS
+        The image a machine deploys: OS key, WIM path, WIM index and optional unattend template.
+    .DESCRIPTION
+        Builds on Resolve-NDTMachineOS and adds the OS.json lookup. Index defaults to 1 when the entry has
+        none. Returns $null when the machine has no OS; otherwise an object whose Error is empty when the
+        OS key exists in OS.json and has a Path. WimPath and UnattendPath are full paths under LocalPath;
+        UnattendPath is $null when the OS entry has no Unattend key (use the default template then) and is
+        not checked for existence. Found is $true when the key exists in OS.json.
+    .PARAMETER OsCatalog
+        Parsed OS.json. Read from Control\OS.json under LocalPath when omitted.
+    .PARAMETER LocalPath
+        Root of the NDT deployment share (Z:\ during deployment). Default: C:\Deploy2026
+    .OUTPUTS
+        PSCustomObject: OsKey, Source, Found, Error, WimRelPath, WimPath, Index, Unattend, UnattendPath.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]$Machine,
+        [Parameter(Mandatory)]$SectionCatalog,
+        $OsCatalog,
+        [string]$LocalPath = 'C:\Deploy2026'
+    )
+    $os = Resolve-NDTMachineOS -Machine $Machine -SectionCatalog $SectionCatalog
+    if (-not $os) { return $null }
+
+    $result = [PSCustomObject]@{
+        OsKey = $os.OsKey; Source = $os.Source; Found = $false; Error = ''
+        WimRelPath = $null; WimPath = $null; Index = 1; Unattend = $null; UnattendPath = $null
+    }
+    if ($null -eq $OsCatalog) {
+        $osFile = Resolve-NDTSharePath 'Control\OS.json' -LocalPath $LocalPath
+        try { $OsCatalog = Get-Content -LiteralPath $osFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+        catch { $result.Error = "Could not read $osFile : $($_.Exception.Message)"; return $result }
+    }
+    $entry = $OsCatalog.PSObject.Properties[$os.OsKey]
+    if (-not $entry) { $result.Error = "OS '$($os.OsKey)' ($($os.Source)) not found in OS.json."; return $result }
+    $result.Found = $true
+
+    $wimRel = [string](Get-NDTMemberValue $entry.Value 'Path')
+    if (-not $wimRel) { $result.Error = "No Path specified for OS '$($os.OsKey)' in OS.json."; return $result }
+    $result.WimRelPath = $wimRel
+    $result.WimPath    = Resolve-NDTSharePath $wimRel -LocalPath $LocalPath
+    $index = Get-NDTMemberValue $entry.Value 'Index'
+    if ($index) { $result.Index = $index }
+    $unattend = [string](Get-NDTMemberValue $entry.Value 'Unattend')
+    if ($unattend) {
+        $result.Unattend     = $unattend
+        $result.UnattendPath = Resolve-NDTSharePath $unattend -LocalPath $LocalPath
+    }
+    $result
+}
+
 function Get-NDTEffectiveSetting {
     <#
     .SYNOPSIS
@@ -2332,7 +2412,7 @@ function Invoke-NDTPEScript {
         param([string]$Message, [string]$Level = 'INFO')
         if ($Log) { $null = & $Log $Message $Level } elseif ($Level -eq 'WARN') { Write-Warning $Message } else { Write-Host $Message }
     }
-    $full = if ($Path -match '^[A-Za-z]:') { $Path } else { "$ShareRoot$Path" }
+    $full = Resolve-NDTSharePath $Path -LocalPath $ShareRoot
     if (-not (Test-Path -LiteralPath $full)) {
         & $say "WARNING: script not found: $full" 'WARN'
         return $null
@@ -3259,17 +3339,10 @@ function Test-NDTComputerEntry {
     if ($inst -and $inst.ToUpper() -notin 'YES', 'NO') { $errors.Add("Install '$inst' must be YES or NO.") }
 
     # -- OS and WIM (OS may come from a referenced section, as in deployment)
-    $osRes = Resolve-NDTMachineOS -Machine $Entry -SectionCatalog $snJson
-    if (-not $osRes) { $errors.Add('OS is required (in the entry or in one of its sections).') }
-    else {
-        $osKey   = $osRes.OsKey
-        $osEntry = $osJson.PSObject.Properties[$osKey]
-        if (-not $osEntry) { $errors.Add("OS '$osKey' ($($osRes.Source)) not found in OS.json.") }
-        else {
-            $wim = Join-Path $LocalPath ([string]$osEntry.Value.Path).TrimStart('\')
-            if (-not (Test-Path $wim)) { $errors.Add("WIM for OS '$osKey' not found: $($osEntry.Value.Path)") }
-        }
-    }
+    $osImage = Resolve-NDTOsImage -Machine $Entry -SectionCatalog $snJson -OsCatalog $osJson -LocalPath $LocalPath
+    if (-not $osImage) { $errors.Add('OS is required (in the entry or in one of its sections).') }
+    elseif ($osImage.Error) { $errors.Add($osImage.Error) }
+    elseif (-not (Test-Path $osImage.WimPath)) { $errors.Add("WIM for OS '$($osImage.OsKey)' not found: $($osImage.WimRelPath)") }
 
     # -- Sections (order = precedence) and overlaps
     $sectionKeys = @{}
@@ -3302,7 +3375,8 @@ function Test-NDTComputerEntry {
         $act = $daJson.PSObject.Properties[$ref]
         if (-not $act) { $errors.Add("Action '$ref' not found in DeploymentActions.json."); continue }
         $scriptRel = [string]$act.Value.Script
-        if ($scriptRel -and -not (Test-Path (Join-Path $LocalPath $scriptRel.TrimStart('\')))) {
+        $scriptAbs = Resolve-NDTSharePath $scriptRel -LocalPath $LocalPath
+        if ($scriptAbs -and -not (Test-Path $scriptAbs)) {
             $errors.Add("Script for action '$ref' not found: $scriptRel")
         }
     }
@@ -3492,23 +3566,21 @@ function Test-NDTDeployment {
 
     # -- [5] Operating system ----------------------------------------------------
     Write-Host "`n[5] Operating system" -ForegroundColor White
-    $osKey = if ($osRes) { $osRes.OsKey } else { $null }
-    if ($osKey) {
-        $osEntry = $osCatalog.PSObject.Properties[$osKey]
-        Write-Check "Key '$osKey' in OS.json" ([bool]$osEntry)
-
-        if ($osEntry) {
-            $wimRelPath = $osEntry.Value.Path
-            $wimIndex   = $osEntry.Value.Index
-            $wimAbsPath = Join-Path $LocalPath $wimRelPath.TrimStart('\')
-            $wimFound = Test-Path $wimAbsPath
-            Write-Check 'WIM file' $wimFound $(if ($wimFound) { "$wimRelPath  (index $wimIndex)" } else { "NOT FOUND: $wimAbsPath  (index $wimIndex)" })
+    $osImage = Resolve-NDTOsImage -Machine $machine -SectionCatalog $sectionsCatalog -OsCatalog $osCatalog -LocalPath $LocalPath
+    if ($osImage) {
+        Write-Check "Key '$($osImage.OsKey)' in OS.json" $osImage.Found
+        if ($osImage.Found) {
+            if ($osImage.Error) {
+                Write-Check 'WIM file' $false $osImage.Error
+            } else {
+                $wimFound = Test-Path $osImage.WimPath
+                Write-Check 'WIM file' $wimFound $(if ($wimFound) { "$($osImage.WimRelPath)  (index $($osImage.Index))" } else { "NOT FOUND: $($osImage.WimPath)  (index $($osImage.Index))" })
+            }
 
             # OS-specific unattend template (optional; absent = default template).
-            if ($osEntry.Value.Unattend) {
-                $unattendAbs   = Join-Path $LocalPath ($osEntry.Value.Unattend).TrimStart('\')
-                $unattendFound = Test-Path $unattendAbs
-                Write-Check 'Unattend template' $unattendFound $(if ($unattendFound) { $osEntry.Value.Unattend } else { "NOT FOUND: $unattendAbs" })
+            if ($osImage.Unattend) {
+                $unattendFound = Test-Path $osImage.UnattendPath
+                Write-Check 'Unattend template' $unattendFound $(if ($unattendFound) { $osImage.Unattend } else { "NOT FOUND: $($osImage.UnattendPath)" })
             }
         }
     }
@@ -3521,7 +3593,7 @@ function Test-NDTDeployment {
             $postEntry = ([string]$postEntry).Trim()
             if ($postEntry.StartsWith('_')) { Write-Ignored "PostPEScript '$postEntry'"; continue }
             if ($postEntry -match '^(Z:)?\\') {
-                $postAbs = Join-Path $LocalPath ($postEntry -replace '^Z:', '').TrimStart('\')
+                $postAbs = Resolve-NDTSharePath $postEntry -LocalPath $LocalPath
                 Write-Check "Script '$postEntry'" (Test-Path $postAbs) $(if (Test-Path $postAbs) { '' } else { "NOT FOUND: $postAbs" })
                 continue
             }
@@ -3535,7 +3607,7 @@ function Test-NDTDeployment {
                 if ($postAction.Value.Type -in 'Reboot', 'AutoLogon', 'WindowsUpdate', 'Pause') {
                     Write-Check "Step '$($stepProp.Name)' in '$postEntry'" $false "'$($postAction.Value.Type)' is not supported in WinPE and is skipped." -IsWarning
                 } elseif ($postAction.Value.Script) {
-                    $postAbs = Join-Path $LocalPath ([string]$postAction.Value.Script).TrimStart('\')
+                    $postAbs = Resolve-NDTSharePath ([string]$postAction.Value.Script) -LocalPath $LocalPath
                     Write-Check "Step '$($stepProp.Name)' in '$postEntry'" (Test-Path $postAbs) $(if (Test-Path $postAbs) { $postAction.Value.Script } else { "NOT FOUND: $postAbs" })
                 }
             }
@@ -3585,7 +3657,7 @@ function Test-NDTDeployment {
             $scriptRel = $action.Value.Script
             if (-not $scriptRel) { continue }
             $anyScripts = $true
-            $scriptAbs  = Join-Path $LocalPath $scriptRel.TrimStart('\')
+            $scriptAbs  = Resolve-NDTSharePath $scriptRel -LocalPath $LocalPath
             Write-Check "'$ref'" (Test-Path $scriptAbs) $scriptRel
         }
         if (-not $anyScripts) {

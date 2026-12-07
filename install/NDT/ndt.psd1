@@ -23,7 +23,7 @@
         'Get-NDTOs',     'Add-NDTOs',     'Set-NDTOs',     'Remove-NDTOs',
         'Test-NDTDeployment',
         'Get-NDTCatalog', 'Test-NDTComputerEntry',
-        'Get-NDTMachine', 'Get-NDTEffectiveSetting', 'Resolve-NDTMachineOS', 'Resolve-NDTDeploySection', 'Test-NDTInstallDisabled',
+        'Get-NDTMachine', 'Get-NDTEffectiveSetting', 'Resolve-NDTMachineOS', 'Resolve-NDTOsImage', 'Resolve-NDTSharePath', 'Resolve-NDTDeploySection', 'Test-NDTInstallDisabled',
                 'Invoke-NDTPEGroup', 'Invoke-NDTPEScript',
         'New-NDTComputerTui',
         'Watch-NDTDeployment'

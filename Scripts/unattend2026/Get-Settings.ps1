@@ -8,28 +8,34 @@ param(
     [string]$DeployDir,
 
     # Where the generated answer file is written (the caller applies it to the offline image)
-    [string]$OutputPath = (Join-Path ([System.IO.Path]::GetTempPath()) 'unattend.xml')
+    [string]$OutputPath = (Join-Path ([System.IO.Path]::GetTempPath()) 'unattend.xml'),
+
+    # install.ps1 already holds these and passes them on; omitted ones are loaded from the share (standalone use)
+    $Machine,
+    $SectionCatalog
 )
 
 try { . "$PSScriptRoot\Import-NDTModule.ps1" }
 catch { Write-Error $_.Exception.Message; exit 1 }
-$sectionsPath = "Z:\Control\Sections.json"
-$osPath = "Z:\Control\OS.json"
 $defaultTemplatePath = "Z:\Scripts\unattend2026\unattend.xml"
 $outputPath = $OutputPath
 
-# Load JSON content (machine config = CustomSettings.json merged with Control\Projects)
-try { $config = Get-NDTMachine -LocalPath 'Z:\' }
-catch { Write-Error $_.Exception.Message; exit 1 }
-$sectionsCatalog = Get-Content -Path $sectionsPath -Raw | ConvertFrom-Json
-
 Write-Host "Using MAC Address: $MACAddress" -ForegroundColor Yellow
 
-# Get machine configuration by MAC address
-$machineConfig = $config.$MACAddress
+# Machine config = CustomSettings.json merged with Control\Projects
+$machineConfig = $Machine
 if (-not $machineConfig) {
-    Write-Error "No configuration found for MAC address: $MACAddress"
-    exit 1
+    try { $config = Get-NDTMachine -LocalPath 'Z:\' }
+    catch { Write-Error $_.Exception.Message; exit 1 }
+    $machineConfig = $config.$MACAddress
+    if (-not $machineConfig) {
+        Write-Error "No configuration found for MAC address: $MACAddress"
+        exit 1
+    }
+}
+$sectionsCatalog = $SectionCatalog
+if (-not $sectionsCatalog) {
+    $sectionsCatalog = Get-Content -Path 'Z:\Control\Sections.json' -Raw | ConvertFrom-Json
 }
 
 # Resolve the unattend template. The machine's OS entry in OS.json (the OS may come from the
@@ -38,18 +44,13 @@ if (-not $machineConfig) {
 # used. The override is OS-bound, not per-machine, so every machine of that OS gets the same
 # answer file automatically.
 $templatePath = $defaultTemplatePath
-$osResolved = Resolve-NDTMachineOS -Machine $machineConfig -SectionCatalog $sectionsCatalog
-if ($osResolved) {
-    $osCatalog = Get-Content -Path $osPath -Raw | ConvertFrom-Json
-    $osEntry = $osCatalog.$($osResolved.OsKey)
-    if ($osEntry -and $osEntry.Unattend) {
-        $candidatePath = "Z:$($osEntry.Unattend)"
-        if (-not (Test-Path $candidatePath)) {
-            Write-Warning "Unattend template '$candidatePath' not found - falling back to default."
-        } else {
-            $templatePath = $candidatePath
-            Write-Host "Using unattend template: $templatePath" -ForegroundColor Cyan
-        }
+$osImage = Resolve-NDTOsImage -Machine $machineConfig -SectionCatalog $sectionsCatalog -LocalPath 'Z:\'
+if ($osImage -and $osImage.UnattendPath) {
+    if (-not (Test-Path $osImage.UnattendPath)) {
+        Write-Warning "Unattend template '$($osImage.UnattendPath)' not found - falling back to default."
+    } else {
+        $templatePath = $osImage.UnattendPath
+        Write-Host "Using unattend template: $templatePath" -ForegroundColor Cyan
     }
 }
 

@@ -16,8 +16,9 @@ $settingsPath = Join-Path $DeployDir 'settings.json'
 $progressPath = Join-Path $DeployDir 'install-steps.json'
 
 # Control file paths (single source of truth)
-$deploymentGroupsPath = 'Z:\Control\DeploymentGroups.json'    # groups → ordered steps with References
-$deploymentActionsPath = 'Z:\Control\DeploymentActions.json'  # actions → scripts / Reboot / AutoLogon entries
+$shareRoot = 'Z:\'
+$deploymentGroupsPath  = Join-Path $shareRoot 'Control\DeploymentGroups.json'   # groups -> ordered steps with References
+$deploymentActionsPath = Join-Path $shareRoot 'Control\DeploymentActions.json'  # actions -> scripts / Reboot / AutoLogon entries
 
 function Write-Log {
     param(
@@ -154,12 +155,62 @@ function Send-NDTProgress {
     }
 }
 
+$winlogonPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+
+# Writes the AutoLogon values to the Winlogon registry. The registry is the authoritative state: a Reboot step
+# ends this process right after, so nothing in memory survives. Empty values are left as they are; no domain
+# (or '.') removes DefaultDomainName.
+function Set-AutoLogon {
+    param(
+        [string]$Username,
+        [string]$ClearPWD,
+        [string]$Domain
+    )
+    Set-ItemProperty -Path $winlogonPath -Name AutoAdminLogon -Value '1' -Type String -Force
+    if ($Username) { Set-ItemProperty -Path $winlogonPath -Name DefaultUserName -Value $Username -Type String -Force }
+    if ($null -ne $ClearPWD) { Set-ItemProperty -Path $winlogonPath -Name DefaultPassword -Value $ClearPWD -Type String -Force }
+    if ($Domain -and $Domain -ne '.') {
+        Set-ItemProperty -Path $winlogonPath -Name DefaultDomainName -Value $Domain -Type String -Force
+    } else {
+        Remove-ItemProperty -Path $winlogonPath -Name DefaultDomainName -ErrorAction SilentlyContinue
+    }
+}
+
+# Persists the step state ($completedSteps / $completedStepDetails) to install-steps.json.
+function Save-StepProgress {
+    @{
+        CompletedSteps = $script:completedSteps
+        StepDetails    = $script:completedStepDetails
+        LastUpdated    = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+    } | ConvertTo-Json -Depth 4 | Set-Content -Path $progressPath -Encoding UTF8
+}
+
+# Records a step as processed (-Failed: flagged, so it is not re-run after a later reboot) and saves the state.
+function Complete-Step {
+    param(
+        [string]$StepId,
+        [string]$Reference,
+        [switch]$Failed
+    )
+    $script:completedSteps += $StepId
+    $detail = @{ StepId = $StepId; Application = $Reference }
+    if ($Failed) { $detail.Failed = $true }
+    $script:completedStepDetails += $detail
+    Save-StepProgress
+}
+
 try { $sysIP = (Get-NetIPAddress -AddressFamily IPv4 -Type Unicast | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|Tunnel' } | Select-Object -First 1 -ExpandProperty IPAddress) } catch { $sysIP = 'unknown' }
 
-# Get the MAC recorded in WinPE from settings.json (written fresh by Copy-Install.ps1).
-# A VM's live MAC can change across reboots in a Hyper-V farm, so the stored value
-# is authoritative rather than re-detecting the adapter here.
-$macAddress = (Get-Content -Path $settingsPath -Raw | ConvertFrom-Json).MAC
+# settings.json is written fresh by Copy-Install.ps1 and read once here (MAC, NDT Monitor URL, AutoLogon).
+$settings = $null
+if (Test-Path $settingsPath) {
+    try { $settings = Get-Content -Path $settingsPath -Raw | ConvertFrom-Json } catch { }
+}
+if (-not $settings) { Write-Log "Settings file not found or unreadable: $settingsPath" -Level WARN }
+
+# The MAC recorded in WinPE is authoritative: a VM's live MAC can change across reboots in a Hyper-V farm,
+# so the adapter is not re-detected here.
+$macAddress = $settings.MAC
 
 Write-Log 'Install-NDT.ps1 started' -ForegroundColor Cyan
 Write-Log '-----------------------------------' -ForegroundColor Cyan
@@ -176,14 +227,14 @@ Write-Log '-----------------------------------' -ForegroundColor Cyan
 $machineSource = @{}
 try {
     . "$PSScriptRoot\Import-NDTModule.ps1"
-    $customSettings = Get-NDTMachine -LocalPath 'Z:\' -SourceMap $machineSource
+    $customSettings = Get-NDTMachine -LocalPath $shareRoot -SourceMap $machineSource
 } catch {
     Write-Log "Could not load machine configuration: $($_.Exception.Message)" -Level ERROR
     exit 1
 }
 
 # Load Sections.json (shared named sections)
-$sectionsPath = "Z:\Control\Sections.json"
+$sectionsPath = Join-Path $shareRoot 'Control\Sections.json'
 $sections = Get-Content -Path $sectionsPath -Raw | ConvertFrom-Json
 
 # Load DeploymentGroups.json (groups → ordered steps with References)
@@ -200,18 +251,11 @@ if (-not $machineConfig) {
 }
 Write-Log "Machine config source: Control\$($machineSource[$macAddress.ToUpper()])" -ForegroundColor Gray
 
-# Resolve the NDT Monitor URL early (from settings.json, written by Copy-Install.ps1)
-# so that even early-exit paths below can report a final status to the monitor.
+# NDT Monitor URL (settings.json Deploy section, written by Copy-Install.ps1 from the deploy section); set
+# early so even the early-exit paths below can report a final status. Absent = reporting disabled.
 $script:MonitorUrl = $null
-if (Test-Path $settingsPath) {
-    try {
-        $earlySettings = Get-Content -Path $settingsPath -Raw | ConvertFrom-Json
-        if ($earlySettings.Deploy -and $earlySettings.Deploy.MonitorUrl) {
-            $script:MonitorUrl = $earlySettings.Deploy.MonitorUrl.TrimEnd('/')
-        }
-    } catch {
-        # settings.json unreadable - monitor reporting stays disabled.
-    }
+if ($settings.Deploy -and $settings.Deploy.MonitorUrl) {
+    $script:MonitorUrl = $settings.Deploy.MonitorUrl.TrimEnd('/')
 }
 
 # Check if DeploymentGroups reference exists
@@ -241,20 +285,8 @@ if ($deploymentGroupRefs -is [string]) {
 
 Write-Log "Deployment groups: $($deploymentGroupRefs -join ', ')" -ForegroundColor Cyan
 
-# Load settings.json for autologon credentials
-if (Test-Path $settingsPath) {
-    $settings = Get-Content -Path $settingsPath -Raw | ConvertFrom-Json
-    $autoLogonSettings = $settings.AutoLogon
-} else {
-    Write-Log "Settings file not found: $settingsPath" -Level WARN
-    $autoLogonSettings = $null
-}
+$autoLogonSettings = $settings.AutoLogon
 
-# Resolve NDT Monitor URL from settings.json (populated by Copy-Install.ps1 from Deploy section).
-# Already resolved early above; re-affirm here and log it once for the main run.
-if (-not $script:MonitorUrl -and $settings -and $settings.Deploy -and $settings.Deploy.MonitorUrl) {
-    $script:MonitorUrl = $settings.Deploy.MonitorUrl.TrimEnd('/')
-}
 if ($script:MonitorUrl) {
     Write-Log "NDT Monitor : $script:MonitorUrl" -ForegroundColor Gray
 }
@@ -351,7 +383,7 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         Write-Log 'Pausing deployment...' -ForegroundColor Yellow
 
         # Run Pause.ps1 to create the desktop shortcut
-        $pauseScript = 'Z:\Applications\Pause\Pause.ps1'
+        $pauseScript = Resolve-NDTSharePath '\Applications\Pause\Pause.ps1' -LocalPath $shareRoot
         if (Test-Path $pauseScript) {
             & $pauseScript
         } else {
@@ -359,10 +391,7 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         }
 
         # Mark this step as completed so resuming via the shortcut skips past it
-        $completedSteps += $uniqueStepId
-        $completedStepDetails += @{ StepId = $uniqueStepId; Application = $stepReference }
-        @{ CompletedSteps = $completedSteps; StepDetails = $completedStepDetails; LastUpdated = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') } |
-            ConvertTo-Json | Set-Content -Path $progressPath -Encoding UTF8
+        Complete-Step -StepId $uniqueStepId -Reference $stepReference
 
         # Exit 3011 — signals install2026.ps1 that deployment is paused (not a reboot).
         # install2026.ps1 will remove RunOnce\Deploy2026 so that rebooting while paused
@@ -380,9 +409,9 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
     # engine re-runs Windows Update after the reboot, iterating until no more
     # patches require a restart.
     if ($stepSection.Type -eq 'WindowsUpdate') {
-        $wuScript = "Z:$($stepSection.Script)"
-        if (-not (Test-Path $wuScript)) {
-            Write-Log "Windows Update script not found: $wuScript" -Level WARN
+        $wuScript = Resolve-NDTSharePath $stepSection.Script -LocalPath $shareRoot
+        if (-not $wuScript -or -not (Test-Path $wuScript)) {
+            Write-Log "Windows Update script not found: $($stepSection.Script)" -Level WARN
             continue
         }
 
@@ -396,19 +425,7 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
             Write-Log 'Windows Update requires a reboot - initiating restart...' -ForegroundColor Yellow
 
             # Configure AutoLogon so deployment resumes automatically after the reboot.
-            $winlogonPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-            Set-ItemProperty -Path $winlogonPath -Name AutoAdminLogon -Value '1' -Type String -Force
-            if ($autoLogonSettings -and $autoLogonSettings.Username) {
-                Set-ItemProperty -Path $winlogonPath -Name DefaultUserName  -Value $autoLogonSettings.Username -Type String -Force
-            }
-            if ($autoLogonSettings -and $autoLogonSettings.Password) {
-                Set-ItemProperty -Path $winlogonPath -Name DefaultPassword   -Value $autoLogonSettings.Password -Type String -Force
-            }
-            if ($autoLogonSettings -and $autoLogonSettings.Domain) {
-                Set-ItemProperty -Path $winlogonPath -Name DefaultDomainName -Value $autoLogonSettings.Domain  -Type String -Force
-            } else {
-                Remove-ItemProperty -Path $winlogonPath -Name DefaultDomainName -ErrorAction SilentlyContinue
-            }
+            Set-AutoLogon -Username $autoLogonSettings.Username -ClearPWD $autoLogonSettings.Password -Domain $autoLogonSettings.Domain
             Write-Log "AutoLogon set for user: $($autoLogonSettings.Username)" -ForegroundColor Green
 
             Write-Log 'Shutdown initiated - system will restart in 10 seconds' -ForegroundColor yellow
@@ -419,10 +436,7 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         } else {
             # Exit 0 (or anything other than 3010): no reboot needed, patching complete.
             Write-Log 'Windows Update complete - no further reboots required' -ForegroundColor Green
-            $completedSteps += $uniqueStepId
-            $completedStepDetails += @{ StepId = $uniqueStepId; Application = $stepReference }
-            @{ CompletedSteps = $completedSteps; StepDetails = $completedStepDetails; LastUpdated = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') } |
-                ConvertTo-Json | Set-Content -Path $progressPath -Encoding UTF8
+            Complete-Step -StepId $uniqueStepId -Reference $stepReference
             Send-NDTProgress -Status 'Completed' -Description $description -Group $deploymentGroupName -StepId $uniqueStepId -Completed $completedSteps.Count -Total $totalStepCount
             continue
         }
@@ -433,30 +447,10 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         Write-Log 'Rebooting system...' -ForegroundColor Yellow
         
         # Mark this step as completed before rebooting
-        $completedSteps += $uniqueStepId
-        $completedStepDetails += @{ StepId = $uniqueStepId; Application = $stepReference }
-        $progressData = @{
-            CompletedSteps = $completedSteps
-            StepDetails    = $completedStepDetails
-            LastUpdated    = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-        }
-        $progressData | ConvertTo-Json | Set-Content -Path $progressPath -Encoding UTF8
+        Complete-Step -StepId $uniqueStepId -Reference $stepReference
 
-        # Write AutoLogon credentials directly to the Winlogon registry.
         # RunOnce\Deploy2026 was already registered by install2026.ps1 at startup.
-        $winlogonPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-        Set-ItemProperty -Path $winlogonPath -Name AutoAdminLogon -Value '1' -Type String -Force
-        if ($autoLogonSettings -and $autoLogonSettings.Username) {
-            Set-ItemProperty -Path $winlogonPath -Name DefaultUserName -Value $autoLogonSettings.Username -Type String -Force
-        }
-        if ($autoLogonSettings -and $autoLogonSettings.Password) {
-            Set-ItemProperty -Path $winlogonPath -Name DefaultPassword -Value $autoLogonSettings.Password -Type String -Force
-        }
-        if ($autoLogonSettings -and $autoLogonSettings.Domain) {
-            Set-ItemProperty -Path $winlogonPath -Name DefaultDomainName -Value $autoLogonSettings.Domain -Type String -Force
-        } else {
-            Remove-ItemProperty -Path $winlogonPath -Name DefaultDomainName -ErrorAction SilentlyContinue
-        }
+        Set-AutoLogon -Username $autoLogonSettings.Username -ClearPWD $autoLogonSettings.Password -Domain $autoLogonSettings.Domain
         Write-Log "AutoLogon set for user: $($autoLogonSettings.Username)" -ForegroundColor Green
 
         # Schedule reboot then exit 0.
@@ -466,7 +460,7 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         # end-of-deployment cleanup.  install2026.ps1 calls this script via pwsh.exe -File
         # so exit here terminates the child pwsh.exe process; $LASTEXITCODE in the
         # parent powershell.exe is set to 3010.
-        Write-Log 'Shutdown initiated - system will restart in 120 seconds' -ForegroundColor Red
+        Write-Log 'Shutdown initiated - system will restart in 10 seconds' -ForegroundColor Red
         shutdown.exe /r /t 10 /c "Deployment step requires restart"
         Send-NDTProgress -Status 'Rebooting' -Description $description -Group $deploymentGroupName -StepId $uniqueStepId -Completed $completedSteps.Count -Total $totalStepCount
         Write-Log 'Exiting with code 3010 (reboot pending)' -ForegroundColor Red
@@ -502,36 +496,22 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         Write-Log "  Domain  : $autoLogonDomain" -ForegroundColor Gray
         Write-Log "  Username: $autoLogonUser" -ForegroundColor Gray
 
-        # Write directly to the Winlogon registry - this is the authoritative write.
-        # The Reboot step that follows will call exit 0 (killing the process), so we
-        # cannot rely on any in-memory state surviving. The registry IS the state.
-        $winlogonPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-        Set-ItemProperty -Path $winlogonPath -Name AutoAdminLogon    -Value '1'              -Type String -Force
-        Set-ItemProperty -Path $winlogonPath -Name DefaultUserName   -Value $autoLogonUser   -Type String -Force
-        Set-ItemProperty -Path $winlogonPath -Name DefaultPassword   -Value $autoLogonPassword -Type String -Force
-        if ($autoLogonDomain -and $autoLogonDomain -ne '.') {
-            Set-ItemProperty -Path $winlogonPath -Name DefaultDomainName -Value $autoLogonDomain -Type String -Force
-        } else {
-            Remove-ItemProperty -Path $winlogonPath -Name DefaultDomainName -ErrorAction SilentlyContinue
-        }
+        # Written straight to the Winlogon registry (see Set-AutoLogon); the Reboot step that follows ends the
+        # process, so the registry is the state.
+        Set-AutoLogon -Username $autoLogonUser -ClearPWD $autoLogonPassword -Domain $autoLogonDomain
         Write-Log "AutoLogon registry written: $autoLogonDomain\$autoLogonUser" -ForegroundColor Green
 
         # Also update settings.json and $autoLogonSettings so a subsequent Reboot step
         # in the same run uses the correct credentials (belt and braces).
-        if (Test-Path $settingsPath) {
-            $s = Get-Content $settingsPath -Raw | ConvertFrom-Json
-            $s.AutoLogon.Domain   = $autoLogonDomain
-            $s.AutoLogon.Username = $autoLogonUser
-            $s.AutoLogon.Password = $autoLogonPassword
-            $s | ConvertTo-Json -Depth 3 | Set-Content $settingsPath -Encoding UTF8
-            $autoLogonSettings = $s.AutoLogon
+        if ($settings.AutoLogon) {
+            $settings.AutoLogon.Domain   = $autoLogonDomain
+            $settings.AutoLogon.Username = $autoLogonUser
+            $settings.AutoLogon.Password = $autoLogonPassword
+            $settings | ConvertTo-Json -Depth 4 | Set-Content $settingsPath -Encoding UTF8
+            $autoLogonSettings = $settings.AutoLogon
         }
 
-        # Mark step completed
-        $completedSteps += $uniqueStepId
-        $completedStepDetails += @{ StepId = $uniqueStepId; Application = $stepReference }
-        @{ CompletedSteps = $completedSteps; StepDetails = $completedStepDetails; LastUpdated = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') } |
-            ConvertTo-Json | Set-Content -Path $progressPath -Encoding UTF8
+        Complete-Step -StepId $uniqueStepId -Reference $stepReference
 
         Send-NDTProgress -Status 'Completed' -Description $description -Group $deploymentGroupName -StepId $uniqueStepId -Completed $completedSteps.Count -Total $totalStepCount
         Write-Log 'AutoLogon step completed' -ForegroundColor Green
@@ -585,8 +565,8 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         }
     }
     
-    # Build full script path with Z: drive
-    $fullScriptPath = "Z:$scriptPath"
+    # Full script path under the share
+    $fullScriptPath = Resolve-NDTSharePath $scriptPath -LocalPath $shareRoot
     
     if (Test-Path $fullScriptPath) {
         $stepFailed = $false
@@ -646,23 +626,10 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
             Write-Log "Continuing with next step (ContinueOnError is not false for '$stepReference')" -Level WARN
             $failedSteps += $uniqueStepId
             # Recorded as processed (flagged Failed) so it is not re-run after a later reboot
-            $completedSteps += $uniqueStepId
-            $completedStepDetails += @{ StepId = $uniqueStepId; Application = $stepReference; Failed = $true }
+            Complete-Step -StepId $uniqueStepId -Reference $stepReference -Failed
         } else {
             Write-Log 'Completed successfully' -ForegroundColor Green
-
-            # Add to completed steps (with group name for uniqueness)
-            $completedSteps += $uniqueStepId
-            $completedStepDetails += @{ StepId = $uniqueStepId; Application = $stepReference }
-        }
-
-        $progressData = @{
-            CompletedSteps = $completedSteps
-            StepDetails    = $completedStepDetails
-            LastUpdated    = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-        }
-        $progressData | ConvertTo-Json | Set-Content -Path $progressPath -Encoding UTF8
-        if (-not $stepFailed) {
+            Complete-Step -StepId $uniqueStepId -Reference $stepReference
             Send-NDTProgress -Status 'Completed' -Description $description -Group $deploymentGroupName -StepId $uniqueStepId -Completed $completedSteps.Count -Total $totalStepCount
         }
     } else {
@@ -683,8 +650,6 @@ Send-NDTProgress -Status 'Done' -Completed $totalStepCount -Total $totalStepCoun
 Write-Log "`nCleaning up deployment registry entries..." -ForegroundColor Cyan
 
 try {
-    $winlogonPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
-    
     # Disable AutoLogon
     if (Get-ItemProperty -Path $winlogonPath -Name "AutoAdminLogon" -ErrorAction SilentlyContinue) {
         Set-ItemProperty -Path $winlogonPath -Name "AutoAdminLogon" -Value "0" -Type String

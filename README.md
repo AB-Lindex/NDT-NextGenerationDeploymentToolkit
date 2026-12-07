@@ -494,7 +494,7 @@ The module also lives on the share (`install\NDT`) and is imported by WinPE, the
 | `Remove-NDTProgress` | Delete a machine's monitor progress file. |
 | `New-NDTComputerTui` | PowerShell 7 terminal form for adding a computer (needs `Microsoft.PowerShell.ConsoleGuiTools`). |
 | `Get-NDTCatalog`, `Test-NDTComputerEntry` | Read-only helpers for front ends. |
-| `Get-NDTMachine`, `Get-NDTEffectiveSetting`, `Resolve-NDTMachineOS`, `Resolve-NDTDeploySection`, `Test-NDTInstallDisabled` | Lookups the deploy scripts use at run time (merged machine set, effective settings, OS and deploy-section resolution, the `Install:NO` guard). |
+| `Get-NDTMachine`, `Get-NDTEffectiveSetting`, `Resolve-NDTMachineOS`, `Resolve-NDTOsImage`, `Resolve-NDTSharePath`, `Resolve-NDTDeploySection`, `Test-NDTInstallDisabled` | Lookups the deploy scripts use at run time (merged machine set, effective settings, OS and OS image - WIM path, index, unattend template - resolution, share-relative path to full path, deploy-section resolution, the `Install:NO` guard). |
 
 See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 

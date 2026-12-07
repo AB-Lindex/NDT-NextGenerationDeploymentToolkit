@@ -2,29 +2,40 @@
 param(
     # Deployment folder on the target (defined once, in install.ps1)
     [Parameter(Mandatory)]
-    [string]$DeployDir
+    [string]$DeployDir,
+
+    # install.ps1 already knows these and passes them on; each one that is omitted is looked up here
+    # (standalone use): the MAC address, the machine's block, its resolved deploy section
+    # (Resolve-NDTDeploySection) and the detected hardware (Get-Hardware.ps1).
+    [string]$MACAddress,
+    $Machine,
+    $DeploySection,
+    $Hardware
 )
 
-# Get MAC address
-$macAddress = & "Z:\Scripts\unattend2026\Get-MACAddress.ps1"
-
-# Get Deploy settings
 try { . "$PSScriptRoot\Import-NDTModule.ps1" }
 catch { Write-Error $_.Exception.Message; exit 1 }
-try { $customSettings = Get-NDTMachine -LocalPath 'Z:\' }
-catch { Write-Error $_.Exception.Message; exit 1 }
-$sectionsPath = "Z:\Control\Sections.json"
-$sections = Get-Content -Path $sectionsPath -Raw | ConvertFrom-Json
 
-# Get machine configuration by MAC address for AutoLogon password
-$machineConfig = $customSettings.$macAddress
+$macAddress = if ($MACAddress) { $MACAddress } else { & "Z:\Scripts\unattend2026\Get-MACAddress.ps1" }
+
+# Machine block (its AdminPassword is the AutoLogon password)
+$machineConfig = $Machine
 if (-not $machineConfig) {
-    Write-Error "No configuration found for MAC address: $macAddress"
-    exit 1
+    try { $customSettings = Get-NDTMachine -LocalPath 'Z:\' }
+    catch { Write-Error $_.Exception.Message; exit 1 }
+    $machineConfig = $customSettings.$macAddress
+    if (-not $machineConfig) {
+        Write-Error "No configuration found for MAC address: $macAddress"
+        exit 1
+    }
 }
 
 # The machine block may name its own deploy section in "Deploy"; otherwise the global 'Deploy' section is used.
-$deployResolved = Resolve-NDTDeploySection -Machine $machineConfig -SectionCatalog $sections
+$deployResolved = $DeploySection
+if (-not $deployResolved) {
+    $sections = Get-Content -Path 'Z:\Control\Sections.json' -Raw | ConvertFrom-Json
+    $deployResolved = Resolve-NDTDeploySection -Machine $machineConfig -SectionCatalog $sections
+}
 $deploySectionName = $deployResolved.Name
 $deploySettings = $deployResolved.Settings
 Write-Host "Using deploy section: '$deploySectionName'" -ForegroundColor Gray
@@ -72,9 +83,9 @@ if ($deploySettings) {
     # Local wall-clock, no offset: WinPE and the installed OS both read the RTC as local time.
     $settings['DeployStart'] = if ($env:NDT_DEPLOY_START) { $env:NDT_DEPLOY_START } else { Get-Date -Format 'yyyy-MM-dd HH:mm:ss' }
 
-    # Detect hardware (physical/virtual, vendor, model) and persist for later phases -
-    # app installers query this (e.g. VMware Tools) after settings.json exists.
-    $hardware = & "Z:\Scripts\unattend2026\Get-Hardware.ps1"
+    # Hardware (physical/virtual, vendor, model) is persisted for later phases - app installers query it
+    # (e.g. VMware Tools) after settings.json exists. install.ps1 has detected it already.
+    $hardware = if ($PSBoundParameters.ContainsKey('Hardware')) { $Hardware } else { & "Z:\Scripts\unattend2026\Get-Hardware.ps1" }
     if ($hardware) {
         $settings['Hardware'] = @{
             Make             = $hardware.Make
@@ -99,7 +110,7 @@ if ($deploySettings) {
     $maskedPassword = $settings.Deploy.Password.Substring(0, $visibleChars) + ('*' * [Math]::Max(0, $settings.Deploy.Password.Length - $visibleChars))
     Write-Host "  Password: $maskedPassword" -ForegroundColor Gray
 } else {
-    Write-Warning "No deployment settings found in CustomSettings.json"
+    Write-Warning "Deploy section '$deploySectionName' not found in Sections.json"
 }
 
 # Copy install2026.ps1 as-is (it will read settings.json)

@@ -223,13 +223,15 @@ function Stop-IfInstallDisabled {
 }
 
 # The machine's deploy section (its "Deploy" key, else 'Deploy') from Sections.json on Z:.
-# It decides the share for the rest of the deployment, so it must exist and have a Share.
+# It decides the share for the rest of the deployment, so it must exist and have a Share. The catalog is kept
+# in $script:PESections for the later steps, which are handed it instead of reading Sections.json again.
+$script:PESections = $null
 function Get-PEDeploySection {
     param($Machine)
     while ($true) {
         try {
-            $sections = Get-Content 'Z:\Control\Sections.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-            $resolved = Resolve-NDTDeploySection -Machine $Machine -SectionCatalog $sections
+            $script:PESections = Get-Content 'Z:\Control\Sections.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            $resolved = Resolve-NDTDeploySection -Machine $Machine -SectionCatalog $script:PESections
             if ($resolved.Settings -and $resolved.Settings.Share) { return $resolved }
             $why = if ($resolved.Settings) { 'has no Share' } else { 'was not found' }
             Write-Log "ERROR: deploy section '$($resolved.Name)' $why in Z:\Control\Sections.json" -Level ERROR
@@ -348,11 +350,10 @@ $peLog = { param($Message, $Level) Write-Log $Message -Level $Level }
 function Get-PECatalog {
     param($Machine)
     try {
-        $sections = Get-Content 'Z:\Control\Sections.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         [pscustomobject]@{
             Groups   = Get-Content 'Z:\Control\DeploymentGroups.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
             Actions  = Get-Content 'Z:\Control\DeploymentActions.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-            Settings = (Get-NDTEffectiveSetting -Machine $Machine -SectionCatalog $sections).Settings
+            Settings = (Get-NDTEffectiveSetting -Machine $Machine -SectionCatalog $script:PESections).Settings
         }
     } catch {
         Write-Log "ERROR: could not load the group catalogs from Z:\Control: $($_.Exception.Message)" -Level ERROR
@@ -433,7 +434,7 @@ if ($captureMode) {
 # STEP 2 - Resolve and validate OS / WIM
 # ------------------------------------------------------------------
 while ($true) {
-    $osInfo = & "Z:\Scripts\Unattend2026\Get-OS.ps1" -MACAddress $macAddress
+    $osInfo = & "Z:\Scripts\Unattend2026\Get-OS.ps1" -MACAddress $macAddress -Machine $machineConfig -SectionCatalog $script:PESections
     if ($osInfo -and $osInfo.Path -and $osInfo.Index) { break }
 
     Write-Log "ERROR: Could not resolve OS for MAC address: $macAddress" -Level ERROR
@@ -441,9 +442,10 @@ while ($true) {
     Write-Log 'The disk has not been touched.' -ForegroundColor Yellow
     Read-Host "Fix the configuration on the share, then press Enter to retry"
 
-    # The MAC block may have been edited (OS, Computername, Install:NO), so reload it.
+    # The MAC block or a section may have been edited (OS, Computername, Install:NO), so reload them.
     $machineConfig = Get-PEMachineConfig
     Stop-IfInstallDisabled -Machine $machineConfig
+    $deployResolved = Get-PEDeploySection -Machine $machineConfig
     $script:PEComputername = $machineConfig.Computername
 }
 
@@ -657,12 +659,12 @@ foreach ($entry in $postEntries) {
     }
 }
 # Copy and prepare install2026.ps1 with deployment share mapping
-& "Z:\Scripts\Unattend2026\Copy-Install.ps1" -DeployDir $deployDir
+& "Z:\Scripts\Unattend2026\Copy-Install.ps1" -DeployDir $deployDir -MACAddress $macAddress -Machine $machineConfig -DeploySection $deployResolved -Hardware $hardware
 
-# Setup unattended.xml with settings from CustomSettings.json based on MAC address
+# Setup unattended.xml with settings from the machine's block (MAC address) and its sections
 $unattendTemp = Join-Path ([System.IO.Path]::GetTempPath()) 'unattend.xml'
 Write-Log "Unattend temp  : $unattendTemp" -ForegroundColor Gray
-& "Z:\Scripts\Unattend2026\Get-Settings.ps1" -MACAddress $macAddress -DeployDir $deployDir -OutputPath $unattendTemp
+& "Z:\Scripts\Unattend2026\Get-Settings.ps1" -MACAddress $macAddress -DeployDir $deployDir -OutputPath $unattendTemp -Machine $machineConfig -SectionCatalog $script:PESections
 
 New-Item -ItemType Directory -Path "C:\Windows\Panther" -Force
 Copy-Item $unattendTemp "C:\Windows\Panther\unattend.xml"
