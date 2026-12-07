@@ -22,16 +22,16 @@ param(
     [Parameter(Mandatory=$false)]
     [string]$TargetDrive = $(if ($env:NDT_TARGETDRIVE) { $env:NDT_TARGETDRIVE } else { "C:" }),
     
-    # Default: Z:\Reference\<computername>.wim (the Move Reference Image step uses the same default).
+    # Default: <share>\Reference\<computername>.wim (the Move Reference Image step uses the same default).
     [Parameter(Mandatory=$false)]
-    [string]$OutputPath = $(if ($env:NDT_COMPUTERNAME) { "Z:\Reference\$($env:NDT_COMPUTERNAME.ToLower()).wim" } else { "" }),
+    [string]$OutputPath = $(if ($env:NDT_COMPUTERNAME) { Join-Path $(if ($env:NDT_SHAREROOT) { $env:NDT_SHAREROOT } else { 'Z:\' }) "Reference\$($env:NDT_COMPUTERNAME.ToLower()).wim" } else { "" }),
 
     # Scratch directory for DISM temp files. MUST be outside the WinPE RAM disk (X:).
     # Default points to the deployment share so WinPE RAM is not exhausted.
     # In WinPE the default DISM scratch dir is X:\Windows\Temp (32 MB) - far too small
     # for capturing a full OS, causing DISM to abort after just a few percent.
     [Parameter(Mandatory=$false)]
-    [string]$ScratchDir = "Z:\Scratch",
+    [string]$ScratchDir = (Join-Path $(if ($env:NDT_SHAREROOT) { $env:NDT_SHAREROOT } else { 'Z:\' }) 'Scratch'),
 
     # Compression level. Use 'fast' in WinPE to avoid OOM with limited RAM.
     # 'max' (LZX) is extremely memory-intensive and will fail in low-memory WinPE environments.
@@ -48,7 +48,7 @@ Write-Output ""
 # Derive output path from ImageName if not explicitly provided
 if (-not $OutputPath) {
     $safeImageName = ($ImageName -replace '[^\w\-]', '').ToLower()
-    $OutputPath = "Z:\Reference\$safeImageName.wim"
+    $OutputPath = Join-Path $(if ($env:NDT_SHAREROOT) { $env:NDT_SHAREROOT } else { 'Z:\' }) "Reference\$safeImageName.wim"
     Write-Output "OutputPath derived from ImageName: $OutputPath"
 }
 

@@ -16,12 +16,16 @@ param(
 try { . "$PSScriptRoot\Import-NDTModule.ps1" }
 catch { Write-Error $_.Exception.Message; exit 1 }
 
-$macAddress = if ($MACAddress) { $MACAddress } else { & "Z:\Scripts\unattend2026\Get-MACAddress.ps1" }
+# The share root is where this script lives; the drive it is mapped to is recorded for first boot.
+$shareRoot  = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$shareDrive = if ($shareRoot -match '^([A-Za-z]:)') { $Matches[1].ToUpper() } else { 'Z:' }
+
+$macAddress = if ($MACAddress) { $MACAddress } else { & (Join-Path $PSScriptRoot 'Get-MACAddress.ps1') }
 
 # Machine block (its AdminPassword is the AutoLogon password)
 $machineConfig = $Machine
 if (-not $machineConfig) {
-    try { $customSettings = Get-NDTMachine -LocalPath 'Z:\' }
+    try { $customSettings = Get-NDTMachine -LocalPath $shareRoot }
     catch { Write-Error $_.Exception.Message; exit 1 }
     $machineConfig = $customSettings.$macAddress
     if (-not $machineConfig) {
@@ -33,7 +37,7 @@ if (-not $machineConfig) {
 # The machine block may name its own deploy section in "Deploy"; otherwise the global 'Deploy' section is used.
 $deployResolved = $DeploySection
 if (-not $deployResolved) {
-    $sections = Get-Content -Path 'Z:\Control\Sections.json' -Raw | ConvertFrom-Json
+    $sections = Get-Content -Path (Join-Path $shareRoot 'Control\Sections.json') -Raw | ConvertFrom-Json
     $deployResolved = Resolve-NDTDeploySection -Machine $machineConfig -SectionCatalog $sections
 }
 $deploySectionName = $deployResolved.Name
@@ -56,6 +60,7 @@ if ($deploySettings) {
             Share = $deploySettings.Share
             Username = $deploySettings.Username
             Password = $deploySettings.Password
+            Drive = $shareDrive
         }
         AutoLogon = @{
             Domain = "."
@@ -74,10 +79,12 @@ if ($deploySettings) {
         $settings.Deploy['MapTimeoutSec'] = $deploySettings.MapTimeoutSec
     }
 
-    # FinishAction: MAC block overrides the deploy section; absent = DESKTOP (handled by install2026.ps1).
-    $finishAction = if ($machineConfig.FinishAction) { $machineConfig.FinishAction } else { $deploySettings.FinishAction }
-    if ($finishAction) {
-        $settings['FinishAction'] = ([string]$finishAction).ToUpper()
+    # FinishAction: MAC block overrides the deploy section; written normalised (upper case, RESTART -> REBOOT,
+    # unknown -> DESKTOP) so install2026.ps1, which cannot use the module, only acts on it.
+    $finish = Resolve-NDTFinishAction -Machine $machineConfig -DeploySection $deploySettings
+    if (-not $finish.Valid) { Write-Warning "FinishAction '$($finish.Raw)' is not valid - using DESKTOP" }
+    if ($finish.Source -ne 'default') {
+        $settings['FinishAction'] = $finish.Action
     }
 
     # Local wall-clock, no offset: WinPE and the installed OS both read the RTC as local time.
@@ -85,7 +92,7 @@ if ($deploySettings) {
 
     # Hardware (physical/virtual, vendor, model) is persisted for later phases - app installers query it
     # (e.g. VMware Tools) after settings.json exists. install.ps1 has detected it already.
-    $hardware = if ($PSBoundParameters.ContainsKey('Hardware')) { $Hardware } else { & "Z:\Scripts\unattend2026\Get-Hardware.ps1" }
+    $hardware = if ($PSBoundParameters.ContainsKey('Hardware')) { $Hardware } else { & (Join-Path $PSScriptRoot 'Get-Hardware.ps1') }
     if ($hardware) {
         $settings['Hardware'] = @{
             Make             = $hardware.Make
@@ -105,14 +112,11 @@ if ($deploySettings) {
     $settings | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $DeployDir 'settings.json') -Encoding UTF8
     Write-Host "Created settings.json with deployment and autologon credentials" -ForegroundColor Green
     
-    # Mask password - show first 3 characters
-    $visibleChars = [Math]::Min(3, $settings.Deploy.Password.Length)
-    $maskedPassword = $settings.Deploy.Password.Substring(0, $visibleChars) + ('*' * [Math]::Max(0, $settings.Deploy.Password.Length - $visibleChars))
-    Write-Host "  Password: $maskedPassword" -ForegroundColor Gray
+    Write-Host "  Password: $(Format-NDTSecret $settings.Deploy.Password)" -ForegroundColor Gray
 } else {
     Write-Warning "Deploy section '$deploySectionName' not found in Sections.json"
 }
 
 # Copy install2026.ps1 as-is (it will read settings.json)
-Copy-Item "Z:\Scripts\Unattend2026\install2026.ps1" (Join-Path $DeployDir 'install2026.ps1')
+Copy-Item (Join-Path $PSScriptRoot 'install2026.ps1') (Join-Path $DeployDir 'install2026.ps1')
 Write-Host "Copied install2026.ps1 to $DeployDir" -ForegroundColor Green

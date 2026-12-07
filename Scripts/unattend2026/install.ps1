@@ -44,16 +44,15 @@ $deployDirRel = 'Windows\Temp\DeploymentLogs'
 # Plain string, not Join-Path: Join-Path throws when C: does not exist yet (blank disk on new hardware).
 $deployDir    = "C:\$deployDirRel"
 
-# Get-NetIPAddress (NetTCPIP) is missing in WinPE PS5.1 and Get-WmiObject is missing in PS7 - .NET works in both.
-try {
-    $sysIP = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
-        Where-Object { $_.OperationalStatus -eq 'Up' -and $_.NetworkInterfaceType -ne 'Loopback' } |
-        ForEach-Object { $_.GetIPProperties().UnicastAddresses } |
-        ForEach-Object { $_.Address.ToString() } |
-        Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -notmatch '^169\.254\.' } |
-        Select-Object -First 1
-    if (-not $sysIP) { $sysIP = 'unknown' }
-} catch { $sysIP = 'unknown' }
+# The share root is where this script lives (Scripts\unattend2026 on the share), so no script needs to know the
+# drive letter; the launcher maps Z: unless NDTDeployDrive in Sections.json says otherwise. $shareDrive is only
+# needed to remap the drive when the machine's deploy section names another share. Steps see $env:NDT_SHAREROOT.
+$shareRoot  = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$shareDrive = if ($shareRoot -match '^([A-Za-z]:)') { $Matches[1].ToUpper() } else { 'Z:' }
+$env:NDT_SHAREROOT = $shareRoot
+
+$sysIP = & "$PSScriptRoot\Get-IPAddress.ps1"
+if (-not $sysIP) { $sysIP = 'unknown' }
 Write-Log 'install.ps1 (WinPE) started' -ForegroundColor Cyan
 Write-Log '-----------------------------------' -ForegroundColor Cyan
 Write-Log "Hostname : $env:COMPUTERNAME"
@@ -84,48 +83,10 @@ function Send-PEProgress {
         [int]$Total = 0
     )
     if (-not $script:MonitorUrl) { return }
-    $body = @{
-        Computername = $script:PEComputername
-        MAC          = $script:PEMac
-        Phase        = 'WinPE'
-        Status       = $Status
-        Description  = $Description
-        Group        = 'WinPE'
-        StepId       = ''
-        Completed    = $Completed
-        Total        = $Total
-        Percent      = $Percent
-        Timestamp    = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-    } | ConvertTo-Json -Compress
-    $rest = @{
-        Uri         = "$script:MonitorUrl/progress"
-        Method      = 'Post'
-        Body        = $body
-        ContentType = 'application/json'
-        TimeoutSec  = 5
-        ErrorAction = 'Stop'
-    }
-    # The monitor uses an internal-CA cert that WinPE does not trust by default, so
-    # bypass TLS cert validation. PS 5.1 honours ServicePointManager; PS 7 uses
-    # HttpClient, which ignores it and needs -SkipCertificateCheck instead.
-    if ($script:MonitorUrl -like 'https://*') {
-        if ($PSVersionTable.PSVersion.Major -ge 6) {
-            $rest.SkipCertificateCheck = $true
-        } else {
-            [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
-        }
-    }
-    # Retry: the first post after an idle gap often times out on a cold connection.
-    for ($attempt = 1; $attempt -le 2; $attempt++) {
-        try {
-            Invoke-RestMethod @rest | Out-Null
-            return
-        } catch {
-            # Non-critical - never block deployment on a monitor outage.
-            if ($attempt -eq 2) { Write-Log "Monitor POST failed: $($_.Exception.Message)" -Level WARN }
-            else { Start-Sleep -Milliseconds 500 }
-        }
-    }
+    # Non-critical: a monitor outage is logged (last attempt only) and never blocks deployment.
+    $null = Send-NDTMonitorProgress -MonitorUrl $script:MonitorUrl -Computername ([string]$script:PEComputername) -MAC ([string]$script:PEMac) `
+        -Phase WinPE -Status $Status -Description $Description -Group 'WinPE' -Percent $Percent -Completed $Completed -Total $Total `
+        -MaxAttempts 2 -Log { param($Message, $Level) Write-Log $Message -Level $Level }
 }
 
 Write-Log "Checking for capture mode..." -ForegroundColor Cyan
@@ -163,7 +124,7 @@ Write-Log "Firmware type: $(if ($isUEFI) { 'UEFI (Gen 2)' } else { 'BIOS (Gen 1)
 
 # Detect hardware (physical/virtual, vendor, model) and show it alongside the other
 # pre-flight info. Best-effort - never blocks deployment.
-$hardware = & "Z:\Scripts\Unattend2026\Get-Hardware.ps1"
+$hardware = & (Join-Path $PSScriptRoot 'Get-Hardware.ps1')
 if ($hardware) {
     Write-Log "Hardware  : $(if ($hardware.IsVM) { "Virtual ($($hardware.Platform))" } else { 'Physical' })" -ForegroundColor Cyan
     Write-Log "  Vendor  : $($hardware.Make)" -ForegroundColor Gray
@@ -176,18 +137,18 @@ if ($hardware) {
 # ------------------------------------------------------------------
 # STEP 1 - Validate MAC address
 # ------------------------------------------------------------------
-$macAddress = & "Z:\Scripts\Unattend2026\Get-MACAddress.ps1"
+$macAddress = & (Join-Path $PSScriptRoot 'Get-MACAddress.ps1')
 Write-Log "MAC address : $macAddress" -ForegroundColor Cyan
 
-# Machine config = CustomSettings.json merged with Control\Projects\**\*.json on the share Z:
-# currently points at. A duplicate MAC, an invalid JSON file or an unknown MAC is reported here,
+# Machine config = CustomSettings.json merged with Control\Projects\**\*.json on the share
+# currently mapped. A duplicate MAC, an invalid JSON file or an unknown MAC is reported here,
 # before the disk is touched, and retried after the operator fixes the file. The lookup code
 # lives in the NDT module on the share (install\NDT), not in the PE image.
 function Get-PEMachineConfig {
     while ($true) {
         $source = @{}
         try {
-            $all = Get-NDTMachine -LocalPath 'Z:\' -SourceMap $source
+            $all = Get-NDTMachine -LocalPath $shareRoot -SourceMap $source
         } catch {
             Write-Log "ERROR: $($_.Exception.Message)" -Level ERROR
             $null = Read-Host "Fix the configuration on the share, then press Enter to retry"
@@ -222,51 +183,52 @@ function Stop-IfInstallDisabled {
     }
 }
 
-# The machine's deploy section (its "Deploy" key, else 'Deploy') from Sections.json on Z:.
+# The machine's deploy section (its "Deploy" key, else 'Deploy') from Sections.json on the share.
 # It decides the share for the rest of the deployment, so it must exist and have a Share. The catalog is kept
 # in $script:PESections for the later steps, which are handed it instead of reading Sections.json again.
 $script:PESections = $null
 function Get-PEDeploySection {
     param($Machine)
+    $sectionsFile = Join-Path $shareRoot 'Control\Sections.json'
     while ($true) {
         try {
-            $script:PESections = Get-Content 'Z:\Control\Sections.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            $script:PESections = Get-Content $sectionsFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
             $resolved = Resolve-NDTDeploySection -Machine $Machine -SectionCatalog $script:PESections
             if ($resolved.Settings -and $resolved.Settings.Share) { return $resolved }
             $why = if ($resolved.Settings) { 'has no Share' } else { 'was not found' }
-            Write-Log "ERROR: deploy section '$($resolved.Name)' $why in Z:\Control\Sections.json" -Level ERROR
+            Write-Log "ERROR: deploy section '$($resolved.Name)' $why in $sectionsFile" -Level ERROR
         } catch {
-            Write-Log "ERROR: could not read Z:\Control\Sections.json: $($_.Exception.Message)" -Level ERROR
+            Write-Log "ERROR: could not read ${sectionsFile}: $($_.Exception.Message)" -Level ERROR
         }
         $null = Read-Host "Fix Sections.json on the share, then press Enter to retry"
     }
 }
 
-# UNC path Z: is mapped to (the PE launcher maps it from X:\Deploy\settings.json).
+# UNC path the share drive is mapped to (the PE launcher maps it from X:\Deploy\settings.json).
 function Get-PEShareRoot {
     try {
-        $unc = (Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='Z:'" -ErrorAction Stop).ProviderName
+        $unc = (Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$shareDrive'" -ErrorAction Stop).ProviderName
         if ($unc) { return $unc.TrimEnd('\') }
     } catch { }
     try { return ([string](Get-Content 'X:\Deploy\settings.json' -Raw | ConvertFrom-Json).Share).TrimEnd('\') } catch { return $null }
 }
 
-# Remap Z: to another share. The new share is proven reachable first (connection without a
-# drive letter), so a failure leaves Z: on the current share; retried until it works.
+# Remap the share drive to another share. The new share is proven reachable first (connection without a
+# drive letter), so a failure leaves the drive on the current share; retried until it works.
 function Switch-PEShare {
     param([string]$Share, [string]$Username, [string]$ClearPWD)
     while ($true) {
         net use "$Share" /user:"$Username" "$ClearPWD" 2>&1 | Out-Null
         $netExit = $LASTEXITCODE
         if (Test-Path "$Share\Control\CustomSettings.json") {
-            net use Z: /delete /yes 2>&1 | Out-Null
-            net use Z: "$Share" /user:"$Username" "$ClearPWD" /persistent:no 2>&1 | Out-Null
+            net use $shareDrive /delete /yes 2>&1 | Out-Null
+            net use $shareDrive "$Share" /user:"$Username" "$ClearPWD" /persistent:no 2>&1 | Out-Null
             $netExit = $LASTEXITCODE
-            if (Test-Path 'Z:\Control\CustomSettings.json') {
-                Write-Log "Z: remapped to $Share" -ForegroundColor Green
+            if (Test-Path (Join-Path $shareRoot 'Control\CustomSettings.json')) {
+                Write-Log "$shareDrive remapped to $Share" -ForegroundColor Green
                 return
             }
-            Write-Log "ERROR: could not map Z: to $Share (net use exit $netExit)" -Level ERROR
+            Write-Log "ERROR: could not map $shareDrive to $Share (net use exit $netExit)" -Level ERROR
         } else {
             Write-Log "ERROR: deploy share $Share is not reachable as $Username (net use exit $netExit)" -Level ERROR
         }
@@ -288,7 +250,7 @@ $deployResolved = Get-PEDeploySection -Machine $machineConfig
 
 # ------------------------------------------------------------------
 # Deploy share switch (poor man's load balancing). WinPE boots from the share in its boot image;
-# when the machine's deploy section names another share, Z: is remapped to it here - before the
+# when the machine's deploy section names another share, the share drive is remapped to it here - before the
 # disk is touched - so the WIM, drivers, PostPEScript, unattend and the first-boot files all come
 # from that share. Its own copy of the configuration is then validated again. One hop only.
 # ------------------------------------------------------------------
@@ -299,7 +261,7 @@ Write-Log "Deploy section : $($deployResolved.Name)" -ForegroundColor Gray
 Write-Log "Deploy share   : $deployShare" -ForegroundColor Gray
 
 if ($deployShare -ne $bootShare) {
-    Write-Log "Deploy share will be $deployShare - switching Z:" -ForegroundColor Cyan
+    Write-Log "Deploy share will be $deployShare - switching $shareDrive" -ForegroundColor Cyan
     Switch-PEShare -Share $deployShare -Username $deployResolved.Settings.Username -ClearPWD $deployResolved.Settings.Password
 
     # Use the module and configuration of the new share from here on.
@@ -327,6 +289,21 @@ if ($deployShare -ne $bootShare) {
     Write-Log 'Deploy share is the boot share - no switch' -ForegroundColor Gray
 }
 
+# The drive letter is site-wide (NDTDeployDrive in the default 'Deploy' section) and was set by the launcher in
+# the boot image. Say so when Sections.json asks for something else (e.g. the boot image predates the setting).
+foreach ($driveSectionName in @('Deploy', $deployResolved.Name) | Select-Object -Unique) {
+    $driveSection = $script:PESections.PSObject.Properties[$driveSectionName]
+    if (-not $driveSection) { continue }
+    $driveRes = Resolve-NDTDeployDrive -Section $driveSection.Value
+    if (-not $driveRes.Valid) {
+        Write-Log "Deploy section '$driveSectionName': $($driveRes.Error)" -Level WARN
+    } elseif ($driveRes.Raw -and $driveSectionName -ne 'Deploy') {
+        Write-Log "Deploy section '$driveSectionName' sets NDTDeployDrive, which is only read from the default 'Deploy' section - ignored" -Level WARN
+    } elseif ($driveRes.Raw -and $driveRes.Drive -ne $shareDrive) {
+        Write-Log "NDTDeployDrive is $($driveRes.Drive) in Sections.json but this session maps the share to $shareDrive - rebuild the PE boot image (New-NDTPEImage) to apply it" -Level WARN
+    }
+}
+
 # ------------------------------------------------------------------
 # NDT Monitor URL for WinPE-phase progress reporting (best-effort), from the final deploy section.
 # ------------------------------------------------------------------
@@ -351,12 +328,12 @@ function Get-PECatalog {
     param($Machine)
     try {
         [pscustomobject]@{
-            Groups   = Get-Content 'Z:\Control\DeploymentGroups.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-            Actions  = Get-Content 'Z:\Control\DeploymentActions.json' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            Groups   = Get-Content (Join-Path $shareRoot 'Control\DeploymentGroups.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            Actions  = Get-Content (Join-Path $shareRoot 'Control\DeploymentActions.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
             Settings = (Get-NDTEffectiveSetting -Machine $Machine -SectionCatalog $script:PESections).Settings
         }
     } catch {
-        Write-Log "ERROR: could not load the group catalogs from Z:\Control: $($_.Exception.Message)" -Level ERROR
+        Write-Log "ERROR: could not load the group catalogs from ${shareRoot}Control: $($_.Exception.Message)" -Level ERROR
         $null
     }
 }
@@ -394,7 +371,7 @@ if ($captureMode) {
         foreach ($refGroup in $refGroups) {
             $isLastGroup = ([string]$refGroup -eq [string]$refGroups[-1])
             $refResult = Invoke-NDTPEGroup -GroupName ([string]$refGroup) -GroupCatalog $refCat.Groups -ActionCatalog $refCat.Actions `
-                -Settings $refCat.Settings -StateFile $stateFile -WinPEOnly -StopOnFailure -Log $peLog `
+                -Settings $refCat.Settings -StateFile $stateFile -WinPEOnly -StopOnFailure -ShareRoot $shareDrive -Log $peLog `
                 -OnStep {
                     param($Description, $Done, $Total)
                     $refDone = 0
@@ -434,7 +411,7 @@ if ($captureMode) {
 # STEP 2 - Resolve and validate OS / WIM
 # ------------------------------------------------------------------
 while ($true) {
-    $osInfo = & "Z:\Scripts\Unattend2026\Get-OS.ps1" -MACAddress $macAddress -Machine $machineConfig -SectionCatalog $script:PESections
+    $osInfo = & (Join-Path $PSScriptRoot 'Get-OS.ps1') -MACAddress $macAddress -ShareRoot $shareRoot -Machine $machineConfig -SectionCatalog $script:PESections
     if ($osInfo -and $osInfo.Path -and $osInfo.Index) { break }
 
     Write-Log "ERROR: Could not resolve OS for MAC address: $macAddress" -Level ERROR
@@ -592,7 +569,7 @@ try {
 # (Get-Hardware Platform + Make + Model + BaseBoard). Best-effort: a missing
 # root, empty folder, or no match is skipped and never blocks deployment.
 # ------------------------------------------------------------------
-$osDriverRoot = "Z:\Drivers\OS"
+$osDriverRoot = Join-Path $shareRoot 'Drivers\OS'
 Write-Log "OS driver root : $osDriverRoot" -ForegroundColor Gray
 if ((Test-Path $osDriverRoot) -and $hardware) {
     $hwString = "$($hardware.Platform) $($hardware.Make) $($hardware.Model) $($hardware.BaseBoardProduct)".ToUpper()
@@ -630,7 +607,7 @@ if ((Test-Path $osDriverRoot) -and $hardware) {
 # ------------------------------------------------------------------
 # STEP 4b - Run optional PostPEScript (PS5) after image apply
 # ------------------------------------------------------------------
-# PostPEScript is a single entry or an array, run in order. An entry starting with \ or Z:\ is a
+# PostPEScript is a single entry or an array, run in order. An entry starting with \ or the share drive (Z:\) is a
 # share script; anything else is a DeploymentGroups.json group name whose Script steps run here
 # (Reboot/AutoLogon/WindowsUpdate/Pause steps are skipped - they only make sense on first boot).
 # A missing script or a non-zero exit code is logged and the next entry still runs.
@@ -638,9 +615,9 @@ $postEntries = @($machineConfig.PostPEScript | Where-Object { -not [string]::IsN
 $postCat     = $null
 foreach ($entry in $postEntries) {
     $entry = ([string]$entry).Trim()
-    if ($entry -match '^(Z:)?\\') {
+    if ($entry -match ('^(' + [regex]::Escape($shareDrive) + ')?\\')) {
         Write-Log "PostPEScript script: $entry" -ForegroundColor Cyan
-        $null = Invoke-NDTPEScript -Path $entry -Log $peLog
+        $null = Invoke-NDTPEScript -Path $entry -ShareRoot $shareDrive -Log $peLog
         continue
     }
     if ($entry.StartsWith('_')) {
@@ -653,18 +630,18 @@ foreach ($entry in $postEntries) {
     if (-not $postCat) { continue }
     Write-Log "PostPEScript group: $entry" -ForegroundColor Cyan
     $postResult = Invoke-NDTPEGroup -GroupName $entry -GroupCatalog $postCat.Groups -ActionCatalog $postCat.Actions `
-        -Settings $postCat.Settings -Log $peLog | Select-Object -Last 1
+        -Settings $postCat.Settings -ShareRoot $shareDrive -Log $peLog | Select-Object -Last 1
     if (-not $postResult.Found) {
         Write-Log "WARNING: PostPEScript '$entry' is not a script path and not found in DeploymentGroups.json" -Level WARN
     }
 }
 # Copy and prepare install2026.ps1 with deployment share mapping
-& "Z:\Scripts\Unattend2026\Copy-Install.ps1" -DeployDir $deployDir -MACAddress $macAddress -Machine $machineConfig -DeploySection $deployResolved -Hardware $hardware
+& (Join-Path $PSScriptRoot 'Copy-Install.ps1') -DeployDir $deployDir -MACAddress $macAddress -Machine $machineConfig -DeploySection $deployResolved -Hardware $hardware
 
 # Setup unattended.xml with settings from the machine's block (MAC address) and its sections
 $unattendTemp = Join-Path ([System.IO.Path]::GetTempPath()) 'unattend.xml'
 Write-Log "Unattend temp  : $unattendTemp" -ForegroundColor Gray
-& "Z:\Scripts\Unattend2026\Get-Settings.ps1" -MACAddress $macAddress -DeployDir $deployDir -OutputPath $unattendTemp -Machine $machineConfig -SectionCatalog $script:PESections
+& (Join-Path $PSScriptRoot 'Get-Settings.ps1') -MACAddress $macAddress -DeployDir $deployDir -OutputPath $unattendTemp -Machine $machineConfig -SectionCatalog $script:PESections
 
 New-Item -ItemType Directory -Path "C:\Windows\Panther" -Force
 Copy-Item $unattendTemp "C:\Windows\Panther\unattend.xml"

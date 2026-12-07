@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory=$true)]
     [string]$MACAddress,
 
-    [string]$ShareRoot = 'Z:\',
+    [string]$ShareRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')),
 
     # install.ps1 already holds these and passes them on; omitted ones are loaded from the share (standalone use)
     $Machine,

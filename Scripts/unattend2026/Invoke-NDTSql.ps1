@@ -10,9 +10,9 @@
     -Mode Rows (default) returns one PSCustomObject per row, Scalar the first column of the
     first row, NonQuery the affected-row count.
 .EXAMPLE
-    & Z:\Scripts\unattend2026\Invoke-NDTSql.ps1 -Query 'SELECT @@VERSION AS Version'
+    & "$env:NDT_SHAREROOT\Scripts\unattend2026\Invoke-NDTSql.ps1" -Query 'SELECT @@VERSION AS Version'
 .EXAMPLE
-    & Z:\Scripts\unattend2026\Invoke-NDTSql.ps1 -Query 'SELECT * FROM Machines WHERE Mac = @mac' -Parameter @{ mac = '00:15:5D:02:56:01' }
+    & "$env:NDT_SHAREROOT\Scripts\unattend2026\Invoke-NDTSql.ps1" -Query 'SELECT * FROM Machines WHERE Mac = @mac' -Parameter @{ mac = '00:15:5D:02:56:01' }
 #>
 [CmdletBinding()]
 param(
@@ -26,7 +26,7 @@ param(
 
     [string]$Section = 'NDTSql',
 
-    [string]$ShareRoot = 'Z:\',
+    [string]$ShareRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')),
 
     [int]$ConnectTimeoutSec = 15,
 

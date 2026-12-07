@@ -142,9 +142,9 @@ function Invoke-FinishAction {
         [bool]$Success,
         [string]$Detail
     )
+    # settings.json carries the value already normalised by Copy-Install.ps1 (Resolve-NDTFinishAction); this
+    # script cannot use the module (it runs before Z: is mapped), so it only guards against a hand-edited file.
     $action = if ($settings -and $settings.FinishAction) { ([string]$settings.FinishAction).ToUpper() } else { 'DESKTOP' }
-    # MDT treats RESTART as an alias for REBOOT.
-    if ($action -eq 'RESTART') { $action = 'REBOOT' }
     if ($action -notin 'DESKTOP', 'PROMPT', 'REBOOT', 'SHUTDOWN', 'LOGOFF') {
         Write-Log "Unknown FinishAction '$action' - using DESKTOP" -Level WARN
         $action = 'DESKTOP'
@@ -193,7 +193,26 @@ function Invoke-FinishAction {
     }
 }
 
-try { $sysIP = (Get-NetIPAddress -AddressFamily IPv4 -Type Unicast | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|Tunnel' } | Select-Object -First 1 -ExpandProperty IPAddress) } catch { $sysIP = 'unknown' }
+# First usable IPv4 address: skips adapters that are down, loopback, tunnels and APIPA (169.254.x.x); $null if none.
+# Same logic as Scripts\unattend2026\Get-IPAddress.ps1, which this script cannot call - it runs before the share is
+# mapped. .NET works on every edition, whereas Get-NetIPAddress needs the NetTCPIP module.
+function Get-UsableIPv4 {
+    try {
+        [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+            Where-Object {
+                $_.OperationalStatus -eq 'Up' -and
+                $_.NetworkInterfaceType -ne 'Loopback' -and
+                $_.NetworkInterfaceType -ne 'Tunnel'
+            } |
+            ForEach-Object { $_.GetIPProperties().UnicastAddresses } |
+            ForEach-Object { $_.Address.ToString() } |
+            Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -notmatch '^169\.254\.' } |
+            Select-Object -First 1
+    } catch { $null }
+}
+
+$sysIP = Get-UsableIPv4
+if (-not $sysIP) { $sysIP = 'unknown' }
 Write-Log "install2026.ps1 started" -ForegroundColor Cyan
 Write-Log "-----------------------------------" -ForegroundColor Cyan
 Write-Log "Hostname : $env:COMPUTERNAME"
@@ -270,7 +289,7 @@ Set-DeploymentWallpaper
 Show-DeploymentConsole
 
 # If we're resuming from a Pause, the shortcut on the Public Desktop is no longer needed.
-$pauseShortcut = 'C:\Users\Public\Desktop\Continue Deployment.lnk'
+$pauseShortcut = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Continue Deployment.lnk'
 if (Test-Path $pauseShortcut) {
     Remove-Item $pauseShortcut -Force -ErrorAction SilentlyContinue
     Write-Log 'Removed "Continue Deployment" shortcut from Public Desktop'
@@ -306,33 +325,33 @@ if (-not $settings.Deploy.Password) {
 
 # Map the deployment share, waiting patiently for the network to come up.
 # Physical NICs can take far longer than a VM to negotiate link + obtain a DHCP
-# lease, so we poll for a usable IPv4 address and then retry the mapping until Z:
+# lease, so we poll for a usable IPv4 address and then retry the mapping until the share drive (Z: by default)
 # is genuinely readable. Without this guard a slow NIC makes net use fail silently,
-# Z: never maps, and pwsh -File 'Z:\...\Install-NDT.ps1' aborts with exit code 64
+# the drive never maps, and pwsh -File '<drive>\...\Install-NDT.ps1' aborts with exit code 64
 # before the deployment engine can even start.
 $shareUnc      = $settings.Deploy.Share
+# Drive letter chosen by WinPE (Deploy.Drive, written by Copy-Install.ps1 from the drive WinPE mapped); Z: if absent.
+$shareDrive    = if ([string]$settings.Deploy.Drive -match '^([A-Za-z]):?\\?$') { "$($Matches[1].ToUpper()):" } else { 'Z:' }
 # Total time to keep trying - overridable per-site via Deploy.MapTimeoutSec in settings.json.
 $mapTimeoutSec = if ($settings.Deploy.MapTimeoutSec) { [int]$settings.Deploy.MapTimeoutSec } else { 120 }
 $mapPollSec    = 5                                   # delay between attempts
-$mapProbe      = 'Z:\Control\CustomSettings.json'    # proves the share is really readable
+$mapProbe      = "$shareDrive\Control\CustomSettings.json"    # proves the share is really readable
 $deadline      = (Get-Date).AddSeconds($mapTimeoutSec)
 $mapped        = $false
 
-Write-Log "Mapping share: $shareUnc (waiting up to $mapTimeoutSec s for network)"
+Write-Log "Mapping share: $shareUnc to $shareDrive (waiting up to $mapTimeoutSec s for network)"
 while ((Get-Date) -lt $deadline) {
     # Wait for a real IPv4 address - skip loopback, tunnels and APIPA (169.254.x.x).
-    $ip = Get-NetIPAddress -AddressFamily IPv4 -Type Unicast -ErrorAction SilentlyContinue |
-        Where-Object { $_.InterfaceAlias -notmatch 'Loopback|Tunnel' -and $_.IPAddress -notlike '169.254.*' } |
-        Select-Object -First 1 -ExpandProperty IPAddress
+    $ip = Get-UsableIPv4
     if (-not $ip) {
         Write-Log 'No usable IPv4 address yet - waiting for NIC/DHCP...' -ForegroundColor Yellow
         Start-Sleep -Seconds $mapPollSec
         continue
     }
 
-    # Drop any stale/partial Z: from a failed prior attempt, then (re)map.
-    net use Z: /delete /yes 2>$null | Out-Null
-    net use Z: "$shareUnc" /user:"$($settings.Deploy.Username)" "$($settings.Deploy.Password)" /persistent:no 2>$null | Out-Null
+    # Drop any stale/partial mapping from a failed prior attempt, then (re)map.
+    net use $shareDrive /delete /yes 2>$null | Out-Null
+    net use $shareDrive "$shareUnc" /user:"$($settings.Deploy.Username)" "$($settings.Deploy.Password)" /persistent:no 2>$null | Out-Null
 
     if (Test-Path $mapProbe) {
         Write-Log "Share mapped successfully (IP $ip)" -ForegroundColor Green
@@ -346,7 +365,7 @@ while ((Get-Date) -lt $deadline) {
 
 if (-not $mapped) {
     Write-Log "ERROR: Could not map $shareUnc within $mapTimeoutSec s - aborting" -Level ERROR
-    net use Z: /delete /yes 2>$null | Out-Null
+    net use $shareDrive /delete /yes 2>$null | Out-Null
     Invoke-FinishAction -Success $false -Detail "Could not map $shareUnc within $mapTimeoutSec s"
     exit 1
 }
@@ -384,12 +403,12 @@ function Get-PwshPath {
 $pwshExe = Get-PwshPath -ClassicOnly
 if (-not $pwshExe) {
     Write-Log "PowerShell 7 (MSI) not found - installing at $(Get-Date)"
-    powershell.exe -ExecutionPolicy Bypass -File 'Z:\Applications\PowerShell7\Install.ps1'
+    powershell.exe -ExecutionPolicy Bypass -File "$shareDrive\Applications\PowerShell7\Install.ps1"
     Write-Log "PowerShell 7 install exited with code $LASTEXITCODE at $(Get-Date)"
     $pwshExe = Get-PwshPath
     if (-not $pwshExe) {
         Write-Log 'pwsh.exe still not found after install - aborting' -Level ERROR
-        net use Z: /delete /yes
+        net use $shareDrive /delete /yes
         Invoke-FinishAction -Success $false -Detail 'PowerShell 7 installation failed'
         exit 1
     }
@@ -410,7 +429,7 @@ if (-not $pwshExe) {
 #   3010 - deployment reboot step; AutoLogon registry already written by Install-NDT.ps1
 #   3011 - deployment paused (Pause step); RunOnce must be removed so reboot stays paused
 # Use the full path - the PS5 process $PATH is stale and won't resolve pwsh.exe by name.
-& $pwshExe -ExecutionPolicy Bypass -File 'Z:\Scripts\unattend2026\Install-NDT.ps1' -DeployDir $deployDir
+& $pwshExe -ExecutionPolicy Bypass -File "$shareDrive\Scripts\unattend2026\Install-NDT.ps1" -DeployDir $deployDir
 $ndtExitCode = $LASTEXITCODE
 Write-Log "Install-NDT.ps1 exited with code $ndtExitCode"
 
@@ -419,7 +438,7 @@ if ($ndtExitCode -eq 3010) {
     # RunOnce\Deploy2026 remains registered; deployment resumes automatically after reboot.
     Write-Log 'Reboot pending - writing reboot flag and exiting' -ForegroundColor Yellow
     New-Item -Path $rebootFlagPath -ItemType File -Force | Out-Null
-    net use Z: /delete /yes
+    net use $shareDrive /delete /yes
     exit 0
 
 } elseif ($ndtExitCode -eq 3011) {
@@ -429,13 +448,13 @@ if ($ndtExitCode -eq 3010) {
     Write-Log 'Deployment paused - writing pause.flag and removing RunOnce\Deploy2026' -ForegroundColor Yellow
     New-Item -Path $pauseFlagPath -ItemType File -Force | Out-Null
     Remove-ItemProperty -Path $runOnceKey -Name $runOnceValue -ErrorAction SilentlyContinue
-    net use Z: /delete /yes
+    net use $shareDrive /delete /yes
     exit 0
 
 } elseif ($ndtExitCode -eq 0) {
     # All steps completed - run end-of-deployment cleanup.
-    net use Z: /delete /yes
-    Write-Log "Z: unmapped at $(Get-Date)"
+    net use $shareDrive /delete /yes
+    Write-Log "$shareDrive unmapped at $(Get-Date)"
 
     # Remove RunOnce and disable AutoLogon
     Remove-ItemProperty -Path $runOnceKey  -Name $runOnceValue       -ErrorAction SilentlyContinue
@@ -483,7 +502,7 @@ if ($ndtExitCode -eq 3010) {
 } else {
     # Unexpected exit code - unmap share and log, but do not create deploy-complete.flag.
     Write-Log "Unexpected exit code $ndtExitCode from Install-NDT.ps1 - deployment may be incomplete" -Level WARN
-    net use Z: /delete /yes
+    net use $shareDrive /delete /yes
     Invoke-FinishAction -Success $false -Detail "Install-NDT.ps1 exited with code $ndtExitCode"
     exit $ndtExitCode
 }

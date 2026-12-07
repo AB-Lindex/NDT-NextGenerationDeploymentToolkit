@@ -11,7 +11,7 @@
 [CmdletBinding()]
 param(
     [string]$SysprepAnswerFile = "$PSScriptRoot\unattend-sysprep.xml",
-    [string]$CaptureScriptPath = "Z:\Applications\CreateReference\Capture-ReferenceImage.ps1"
+    [string]$CaptureScriptPath = (Join-Path $(if ($env:NDT_SHAREROOT) { $env:NDT_SHAREROOT } else { 'Z:\' }) 'Applications\CreateReference\Capture-ReferenceImage.ps1')
 )
 
 # Transcript + copies of the sysprep logs go to the deployment log folder, which Step 1 below keeps when it wipes
@@ -162,7 +162,8 @@ Write-Output "  Firmware: $(if ($isUEFI) { 'UEFI (Gen 2)' } else { 'BIOS (Gen 1)
 
 # The ISO matching the firmware: it is also the media the VM needs for the unattended boot into WinPE after the capture
 # (boot2026-uefi.iso has no "press any key" prompt). boot.wim and boot.sdi are the same in both.
-$isoPath = if ($isUEFI) { "Z:\Boot\boot2026-uefi.iso" } else { "Z:\Boot\boot2026.iso" }
+$shareRoot = if ($env:NDT_SHAREROOT) { $env:NDT_SHAREROOT } else { 'Z:\' }
+$isoPath = Join-Path $shareRoot $(if ($isUEFI) { 'Boot\boot2026-uefi.iso' } else { 'Boot\boot2026.iso' })
 Write-Output "  Boot ISO: $isoPath"
 
 if (-not (Test-Path $isoPath)) {

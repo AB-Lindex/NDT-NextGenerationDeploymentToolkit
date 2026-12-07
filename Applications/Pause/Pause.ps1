@@ -3,12 +3,12 @@
     Pauses the NDT deployment and places a shortcut on the Public Desktop
     so any logged-on user can continue when ready.
 .DESCRIPTION
-    Called as a deployment step.  Creates a .lnk on C:\Users\Public\Desktop
+    Called as a deployment step.  Creates a .lnk on the Public Desktop (the all-users desktop folder)
     that re-runs install2026.ps1 from the deployment folder ($env:NDT_DEPLOYDIR, set by the
     step engine) with -Resume, then prints a prominent message telling the operator what to do next.
 #>
 
-$shortcutPath  = 'C:\Users\Public\Desktop\Continue Deployment.lnk'
+$shortcutPath  = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Continue Deployment.lnk'
 $installScript = Join-Path $env:NDT_DEPLOYDIR 'install2026.ps1'
 
 # ------------------------------------------------------------------

@@ -20,7 +20,7 @@ if ($settingsPath -and (Test-Path $settingsPath)) {
     }
 }
 if (-not $platform) {
-    $getHardware = 'Z:\Scripts\unattend2026\Get-Hardware.ps1'
+    $getHardware = Join-Path $(if ($env:NDT_SHAREROOT) { $env:NDT_SHAREROOT } else { 'Z:\' }) 'Scripts\unattend2026\Get-Hardware.ps1'
     if (Test-Path $getHardware) { $platform = (& $getHardware).Platform }
 }
 

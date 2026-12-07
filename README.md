@@ -120,7 +120,7 @@ An already-installed machine can enter Phase 1 without PXE. Run, elevated, from 
 1. Exits immediately if `deploy-complete.flag` exists in its own folder (prevents double-run caused by both mechanisms firing on the same logon), unless it is started with `-AdminPwd`/`-DeployPwd` to rerun a finished deployment (see below). `install2026.ps1` runs from, and keeps everything in, the deployment folder `C:\Windows\Temp\DeploymentLogs`.
 2. Handles the reboot-flag (`reboot.flag`) to distinguish a re-logon loop from a genuine completed reboot.
 3. Re-registers `RunOnce\Deploy2026` so deployment survives any intermediate reboots.
-4. Waits for a usable IPv4 address, then maps the deployment share from the credentials in `settings.json`, retrying until `Z:\Control\CustomSettings.json` is reachable (timeout `MapTimeoutSec` in the deploy section, default 120 s). This matters on physical NICs that are slow to get a link.
+4. Waits for a usable IPv4 address, then maps the deployment share (on the drive recorded in `settings.json`, `Z:` unless `NDTDeployDrive` says otherwise) from the credentials in `settings.json`, retrying until `<drive>\Control\CustomSettings.json` is reachable (timeout `MapTimeoutSec` in the deploy section, default 120 s). This matters on physical NICs that are slow to get a link.
 5. Installs PowerShell 7 if not already present.
 6. Launches `Install-NDT.ps1 -DeployDir <folder>` via `pwsh.exe` (PS7) as a child process.
 
@@ -266,6 +266,7 @@ Deploy2026/
 │       ├── Install-NDT.ps1       # Post-deployment step engine (PS7)
 │       ├── unattend.xml          # Default unattend template with !PLACEHOLDER! tokens
 │       ├── Get-MACAddress.ps1    # Resolves the active NIC MAC address
+│       ├── Get-IPAddress.ps1     # First usable IPv4 address (skips down/loopback/tunnel/APIPA; works in WinPE, PS 5.1 and PS 7)
 │       ├── Get-OS.ps1            # Resolves WIM path/index from OS.json (-ShareRoot, default Z:\)
 │       ├── Get-Hardware.ps1      # Physical/virtual, hypervisor, vendor, model, serial
 │       ├── Invoke-NDTSql.ps1     # Parameterised SQL query over TCP with SQL authentication (WinPE PS5/PS7 and OS)
@@ -349,7 +350,7 @@ Shared named sections referenced from MAC blocks. Merged into a machine's effect
 "Deploy": { "Share": "\\\\server\\Deploy2026", "Username": "...", "Password": "..." }
 ```
 
-The `Deploy` section (stamped by `Install-NDT`) holds the share, the deploy credentials and the optional `MonitorUrl`, `MapTimeoutSec` and `FinishAction`. Deploy sections are selected by the machine-level `Deploy` key, not through `Sections`. AutoLogon credential sections (e.g. `ADLogon-AD01`, with `Username` + `Password`) are reached by name from a step's `Reference` in `DeploymentGroups.json`, which points at a `DeploymentActions.json` entry of `"Type": "AutoLogon"`; the key names must match.
+The `Deploy` section (stamped by `Install-NDT`) holds the share, the deploy credentials and the optional `MonitorUrl`, `MapTimeoutSec`, `FinishAction` and `NDTDeployDrive`. Deploy sections are selected by the machine-level `Deploy` key, not through `Sections`. `NDTDeployDrive` is the drive letter the share is mapped to during deployment (`Z`, `Z:` or `Z:\`; default `Z:`). It is site-wide: it is only read from the default `Deploy` section, by the WinPE launcher in the boot image, so after changing it rebuild the boot image (`New-NDTPEImage`) - an image built before this setting existed keeps using `Z:`. `A`, `B`, `C`, `S` and `X` are refused (WinPE, Windows partition, EFI partition). Scripts on the share find the share through their own location, and steps through `$env:NDT_SHAREROOT`. AutoLogon credential sections (e.g. `ADLogon-AD01`, with `Username` + `Password`) are reached by name from a step's `Reference` in `DeploymentGroups.json`, which points at a `DeploymentActions.json` entry of `"Type": "AutoLogon"`; the key names must match.
 
 #### Spreading load across shares
 
@@ -494,7 +495,7 @@ The module also lives on the share (`install\NDT`) and is imported by WinPE, the
 | `Remove-NDTProgress` | Delete a machine's monitor progress file. |
 | `New-NDTComputerTui` | PowerShell 7 terminal form for adding a computer (needs `Microsoft.PowerShell.ConsoleGuiTools`). |
 | `Get-NDTCatalog`, `Test-NDTComputerEntry` | Read-only helpers for front ends. |
-| `Get-NDTMachine`, `Get-NDTEffectiveSetting`, `Resolve-NDTMachineOS`, `Resolve-NDTOsImage`, `Resolve-NDTSharePath`, `Resolve-NDTDeploySection`, `Test-NDTInstallDisabled` | Lookups the deploy scripts use at run time (merged machine set, effective settings, OS and OS image - WIM path, index, unattend template - resolution, share-relative path to full path, deploy-section resolution, the `Install:NO` guard). |
+| `Get-NDTMachine`, `Get-NDTEffectiveSetting`, `Resolve-NDTMachineOS`, `Resolve-NDTOsImage`, `Resolve-NDTSharePath`, `Resolve-NDTDeployDrive`, `Resolve-NDTDeploySection`, `Resolve-NDTFinishAction`, `Format-NDTSecret`, `Send-NDTMonitorProgress`, `Test-NDTInstallDisabled` | Lookups the deploy scripts use at run time (merged machine set, effective settings, OS and OS image - WIM path, index, unattend template - resolution, share-relative path to full path, the share drive letter from `NDTDeployDrive`, deploy-section resolution, the FinishAction that applies, masking of secrets in output, the progress post to the NDT Monitor, the `Install:NO` guard). |
 
 See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 

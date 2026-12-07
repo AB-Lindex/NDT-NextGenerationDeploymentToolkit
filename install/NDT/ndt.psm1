@@ -1777,7 +1777,7 @@ To skip WDS and build the WIM only:
             # The MDT pattern: launch the deployment script in a NEW window with
             # 'start', so this cmd.exe window stays alive as a permanent debug shell.
             # The user gets two windows from the moment PE boots:
-            #   Window 1 (this cmd)  -  free debug shell, Z: already mapped
+            #   Window 1 (this cmd)  -  free debug shell, the share is mapped by the launcher (Z: by default)
             #   Window 2             -  the running install.ps1
             # No F8 polling, no HTA, no bddrun.exe needed.
             #
@@ -2207,6 +2207,126 @@ function Resolve-NDTDeploySection {
     [PSCustomObject]@{ Name = $name; Settings = $(if ($section) { $section.Value } else { $null }) }
 }
 
+function Resolve-NDTFinishAction {
+    <#
+    .SYNOPSIS
+        The FinishAction that applies to a machine: its own block, else the deploy section, else DESKTOP.
+    .DESCRIPTION
+        Upper-cases the value and maps the MDT alias RESTART to REBOOT. An unknown value resolves to
+        DESKTOP with Valid = $false (deployment falls back to DESKTOP the same way). Machine is a block
+        from Get-NDTMachine or a proposed entry; DeploySection is the Settings of Resolve-NDTDeploySection
+        (may be $null). Returns Action, Raw (value as written), Source ('machine', 'deploy section' or
+        'default') and Valid.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]$Machine,
+        $DeploySection
+    )
+    $raw = [string](Get-NDTMemberValue $Machine 'FinishAction')
+    $source = 'machine'
+    if (-not $raw) {
+        $raw = [string](Get-NDTMemberValue $DeploySection 'FinishAction')
+        $source = 'deploy section'
+    }
+    if (-not $raw) {
+        return [PSCustomObject]@{ Action = 'DESKTOP'; Raw = ''; Source = 'default'; Valid = $true }
+    }
+    $action = $raw.Trim().ToUpper()
+    if ($action -eq 'RESTART') { $action = 'REBOOT' }
+    $valid = $action -in $script:NDTFinishActions
+    [PSCustomObject]@{ Action = $(if ($valid) { $action } else { 'DESKTOP' }); Raw = $raw; Source = $source; Valid = $valid }
+}
+
+function Format-NDTSecret {
+    <#
+    .SYNOPSIS
+        A secret for display: the first 3 characters, the rest as asterisks.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory, Position = 0)][AllowNull()][AllowEmptyString()][string]$Value)
+    if ([string]::IsNullOrEmpty($Value)) { return '' }
+    $visible = [Math]::Min(3, $Value.Length)
+    $Value.Substring(0, $visible) + ('*' * ($Value.Length - $visible))
+}
+
+function Send-NDTMonitorProgress {
+    <#
+    .SYNOPSIS
+        Posts one progress update to the NDT Monitor (best-effort; never throws, returns $true when delivered).
+    .DESCRIPTION
+        Shared by install.ps1 (Phase WinPE, Windows PowerShell 5.1) and Install-NDT.ps1 (Phase Windows,
+        PowerShell 7) so the body, the retry and the TLS handling exist once. The monitor commonly uses an
+        internal-CA certificate that WinPE does not trust, so for https the certificate check is skipped:
+        PS 7 uses -SkipCertificateCheck, PS 5.1 the ServicePointManager callback. A cold first connection
+        often times out, so the post is retried. Nothing is posted when MonitorUrl is empty.
+        Percent defaults to Completed / Total when not given.
+    .PARAMETER Log
+        Script block called with (Message, Level). Failures of the last attempt are always reported to it;
+        with -LogSuccess every post and every failed attempt is.
+    #>
+    [CmdletBinding()]
+    param (
+        [string]$MonitorUrl,
+        [string]$Computername = '',
+        [string]$MAC = '',
+        [Parameter(Mandatory)][ValidateSet('WinPE', 'Windows')][string]$Phase,
+        [Parameter(Mandatory)][string]$Status,
+        [string]$Description = '',
+        [string]$Group = '',
+        [string]$StepId = '',
+        [int]$Completed = 0,
+        [int]$Total = 0,
+        [int]$Percent = -1,
+        [int]$MaxAttempts = 2,
+        [scriptblock]$Log,
+        [switch]$LogSuccess
+    )
+    if ([string]::IsNullOrWhiteSpace($MonitorUrl)) { return $false }
+    if ($Percent -lt 0) { $Percent = if ($Total -gt 0) { [int][Math]::Round(($Completed / $Total) * 100) } else { 0 } }
+    $uri  = "$($MonitorUrl.TrimEnd('/'))/progress"
+    $body = [ordered]@{
+        Computername = $Computername
+        MAC          = $MAC
+        Phase        = $Phase
+        Status       = $Status
+        Description  = $Description
+        Group        = $Group
+        StepId       = $StepId
+        Completed    = $Completed
+        Total        = $Total
+        Percent      = $Percent
+        Timestamp    = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+    } | ConvertTo-Json -Compress
+    $say = { param([string]$Message, [string]$Level = 'INFO') if ($Log) { $null = & $Log $Message $Level } }
+
+    $rest = @{ Uri = $uri; Method = 'Post'; Body = $body; ContentType = 'application/json'; TimeoutSec = 5; ErrorAction = 'Stop' }
+    if ($uri -like 'https://*') {
+        if ($PSVersionTable.PSVersion.Major -ge 6) { $rest.SkipCertificateCheck = $true }
+        else { [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+    }
+    if ($LogSuccess) { & $say "Monitor POST -> $uri | Status=$Status Percent=$Percent% ($Completed/$Total) Step='$StepId'" }
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $null = Invoke-RestMethod @rest
+            $sw.Stop()
+            if ($LogSuccess) {
+                $onAttempt = if ($attempt -gt 1) { " on attempt $attempt/$MaxAttempts" } else { '' }
+                & $say "Monitor POST OK <- Status=$Status Percent=$Percent% ($([int]$sw.ElapsedMilliseconds) ms)$onAttempt"
+            }
+            return $true
+        } catch {
+            $last = ($attempt -eq $MaxAttempts)
+            if ($last -or $LogSuccess) {
+                & $say "Monitor POST FAILED (attempt $attempt/$MaxAttempts) <- Status=$Status Percent=$Percent% : $($_.Exception.Message)" 'WARN'
+            }
+            if (-not $last) { Start-Sleep -Milliseconds 500 }
+        }
+    }
+    $false
+}
+
 function Resolve-NDTMachineOS {
     <#
     .SYNOPSIS
@@ -2236,17 +2356,46 @@ function Resolve-NDTMachineOS {
     $null
 }
 
+function Resolve-NDTDeployDrive {
+    <#
+    .SYNOPSIS
+        The drive letter the deploy share is mapped to during deployment (default Z:).
+    .DESCRIPTION
+        Read from the NDTDeployDrive key of the default 'Deploy' section of Sections.json (site-wide: scripts
+        derive their paths from the drive they run from, so a per-machine letter is not supported). Accepts
+        Z, Z: or Z:\ in any case and returns Z:. Absent = Z:. A, B, C, S and X are refused: WinPE is X:, the
+        install puts the Windows partition on C: and the EFI partition on S:. An invalid value resolves to
+        Z: with Valid = $false. Section is the deploy section's settings (may be $null).
+        Returns Drive, Raw (value as written), Valid and Error.
+    #>
+    [CmdletBinding()]
+    param ($Section)
+    $raw = [string](Get-NDTMemberValue $Section 'NDTDeployDrive')
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return [PSCustomObject]@{ Drive = 'Z:'; Raw = ''; Valid = $true; Error = '' }
+    }
+    if ($raw.Trim() -notmatch '^([A-Za-z]):?\\?$') {
+        return [PSCustomObject]@{ Drive = 'Z:'; Raw = $raw; Valid = $false; Error = "NDTDeployDrive '$raw' is not a drive letter (use e.g. Z:)." }
+    }
+    $letter = $Matches[1].ToUpper()
+    if ($letter -in 'A', 'B', 'C', 'S', 'X') {
+        return [PSCustomObject]@{ Drive = 'Z:'; Raw = $raw; Valid = $false; Error = "NDTDeployDrive '$raw' is reserved (A, B, C, S and X are used by WinPE and the install)." }
+    }
+    [PSCustomObject]@{ Drive = "${letter}:"; Raw = $raw; Valid = $true; Error = '' }
+}
+
 function Resolve-NDTSharePath {
     <#
     .SYNOPSIS
         Full path of a share-relative path from a control file (e.g. \Applications\App\install.ps1).
     .DESCRIPTION
-        Control files hold backslash-rooted share-relative paths; a leading Z: (the drive the share is
-        mapped to during deployment) is accepted and ignored. A path on any other drive is already a full
-        path and is returned unchanged. Pure string handling: the drive does not have to exist. Returns
-        $null for an empty path.
+        Control files hold backslash-rooted share-relative paths; a leading drive letter that is the drive the
+        share is mapped to (the root passed in LocalPath when that is a drive root such as Y:\, or the
+        default Z:) is accepted and ignored. A path on any other drive is already a full path and is
+        returned unchanged. Pure string handling: the drive does not have to exist. Returns $null for an
+        empty path.
     .PARAMETER LocalPath
-        Root of the NDT deployment share (Z:\ during deployment). Default: C:\Deploy2026
+        Root of the NDT deployment share (the mapped drive, Z:\ by default, during deployment). Default: C:\Deploy2026
     .EXAMPLE
         Resolve-NDTSharePath '\Applications\App\install.ps1' -LocalPath Z:\    # Z:\Applications\App\install.ps1
     #>
@@ -2257,9 +2406,13 @@ function Resolve-NDTSharePath {
     )
     if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
     $p = $Path.Trim()
-    if ($p -match '^[A-Za-z]:' -and $p -notmatch '^Z:') { return $p }
-    $relative = ($p -replace '^Z:', '').TrimStart('\', '/')
-    $LocalPath.TrimEnd('\') + '\' + $relative
+    $rootDrive = if ($LocalPath -match '^([A-Za-z]:)\\?$') { $Matches[1] } else { $null }
+    if ($p -match '^([A-Za-z]:)') {
+        $d = $Matches[1]
+        if ($d -ine 'Z:' -and -not ($rootDrive -and $d -ieq $rootDrive)) { return $p }
+        $p = $p.Substring(2)
+    }
+    $LocalPath.TrimEnd('\') + '\' + $p.TrimStart('\', '/')
 }
 
 function Resolve-NDTOsImage {
@@ -3227,7 +3380,7 @@ function Get-NDTCatalog {
         OS            = $os
         Sections      = $sections
         Groups        = $groups
-        FinishActions = @('DESKTOP', 'PROMPT', 'REBOOT', 'SHUTDOWN', 'LOGOFF')
+        FinishActions = @($script:NDTFinishActions | Where-Object { $_ -ne 'RESTART' })
     }
 }
 
@@ -3331,9 +3484,9 @@ function Test-NDTComputerEntry {
 
     if (-not $Entry['AdminPassword']) { $errors.Add('AdminPassword is required.') }
 
-    $fin = [string]$Entry['FinishAction']
-    if ($fin -and $fin.ToUpper() -notin $script:NDTFinishActions) {
-        $errors.Add("FinishAction '$fin' is not valid.")
+    $fin = Resolve-NDTFinishAction -Machine $Entry
+    if ($fin.Raw -and -not $fin.Valid) {
+        $errors.Add("FinishAction '$($fin.Raw)' is not valid.")
     }
     $inst = [string]$Entry['Install']
     if ($inst -and $inst.ToUpper() -notin 'YES', 'NO') { $errors.Add("Install '$inst' must be YES or NO.") }
@@ -3534,15 +3687,17 @@ function Test-NDTDeployment {
     # FinishAction: MAC block overrides the deploy section; absent = DESKTOP.
     $deploySectionName = $deployRes.Name
     $deploySection     = $deployRes.Settings
-    if ($machine.FinishAction) {
-        $finishAction = [string]$machine.FinishAction; $finishSource = 'machine'
-    } elseif ($deploySection -and $deploySection.FinishAction) {
-        $finishAction = [string]$deploySection.FinishAction; $finishSource = "section '$deploySectionName'"
-    } else {
-        $finishAction = 'DESKTOP'; $finishSource = 'default'
+    $finish = Resolve-NDTFinishAction -Machine $machine -DeploySection $deploySection
+    $finishSource = if ($finish.Source -eq 'deploy section') { "section '$deploySectionName'" } else { $finish.Source }
+    Write-Check 'FinishAction' $finish.Valid "$(if ($finish.Raw) { $finish.Raw } else { $finish.Action }) ($finishSource)"
+
+    # Drive letter of the share: NDTDeployDrive in the default 'Deploy' section (site-wide), default Z:.
+    $deployDriveRes = Resolve-NDTDeployDrive -Section $(if ($sectionsCatalog.PSObject.Properties['Deploy']) { $sectionsCatalog.PSObject.Properties['Deploy'].Value })
+    Write-Check 'NDTDeployDrive' $deployDriveRes.Valid $(if ($deployDriveRes.Valid) { "$($deployDriveRes.Drive)$(if (-not $deployDriveRes.Raw) { ' (default)' })" } else { $deployDriveRes.Error })
+    $otherDrive = if ($deployRes.Name -ne 'Deploy') { Get-NDTMemberValue $deploySection 'NDTDeployDrive' }
+    if ($otherDrive) {
+        Write-Check "NDTDeployDrive in section '$($deployRes.Name)'" $false 'Ignored: the drive letter is read from the default Deploy section only.' -IsWarning
     }
-    $finishValid = $finishAction.ToUpper() -in $script:NDTFinishActions
-    Write-Check 'FinishAction' $finishValid "$finishAction ($finishSource)"
 
     # -- [4] Sections ------------------------------------------------------------
     if ($machine.Sections) {
@@ -3585,20 +3740,21 @@ function Test-NDTDeployment {
         }
     }
 
-    # PostPEScript (optional): script paths (\ or Z:\ prefix) and/or DeploymentGroups names run in WinPE.
+    # PostPEScript (optional): script paths (\ or <deploy drive>\ prefix) and/or DeploymentGroups names run in WinPE.
+    $postDrivePattern = '^(' + [regex]::Escape($deployDriveRes.Drive) + ')?\\'
     $postPEEntries = @($machine.PostPEScript | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     if ($postPEEntries.Count -gt 0) {
         Write-Host "`n[5b] PostPEScript" -ForegroundColor White
         foreach ($postEntry in $postPEEntries) {
             $postEntry = ([string]$postEntry).Trim()
             if ($postEntry.StartsWith('_')) { Write-Ignored "PostPEScript '$postEntry'"; continue }
-            if ($postEntry -match '^(Z:)?\\') {
+            if ($postEntry -match $postDrivePattern) {
                 $postAbs = Resolve-NDTSharePath $postEntry -LocalPath $LocalPath
                 Write-Check "Script '$postEntry'" (Test-Path $postAbs) $(if (Test-Path $postAbs) { '' } else { "NOT FOUND: $postAbs" })
                 continue
             }
             $postGroup = $groups.PSObject.Properties[$postEntry]
-            Write-Check "Group '$postEntry'" ([bool]$postGroup) $(if (-not $postGroup) { 'Not a script path (\ or Z:\) and not in DeploymentGroups.json.' } else { '' })
+            Write-Check "Group '$postEntry'" ([bool]$postGroup) $(if (-not $postGroup) { "Not a script path (\ or $($deployDriveRes.Drive)\) and not in DeploymentGroups.json." } else { '' })
             if (-not $postGroup) { continue }
             foreach ($stepProp in $postGroup.Value.PSObject.Properties) {
                 if ($stepProp.Name.StartsWith('_')) { continue }

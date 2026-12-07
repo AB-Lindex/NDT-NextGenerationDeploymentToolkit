@@ -16,7 +16,9 @@ $settingsPath = Join-Path $DeployDir 'settings.json'
 $progressPath = Join-Path $DeployDir 'install-steps.json'
 
 # Control file paths (single source of truth)
-$shareRoot = 'Z:\'
+$shareRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+# Steps (PowerShell 5/7 scripts and cmd files) find the share through this, whatever drive it is mapped to.
+$env:NDT_SHAREROOT = $shareRoot
 $deploymentGroupsPath  = Join-Path $shareRoot 'Control\DeploymentGroups.json'   # groups -> ordered steps with References
 $deploymentActionsPath = Join-Path $shareRoot 'Control\DeploymentActions.json'  # actions -> scripts / Reboot / AutoLogon entries
 
@@ -106,8 +108,8 @@ function Invoke-ConhostScript {
     }
 }
 
-# Send a progress update to the NDT Monitor HTTP service.
-# Silently ignored if the monitor is unavailable — never blocks deployment.
+# Send a progress update to the NDT Monitor HTTP service (Phase Windows). The body, retry and TLS handling live in
+# the module (Send-NDTMonitorProgress). Silently ignored if the monitor is unavailable - never blocks deployment.
 function Send-NDTProgress {
     param(
         [string]$Status,
@@ -119,40 +121,9 @@ function Send-NDTProgress {
         [int]   $MaxAttempts = 3
     )
     if (-not $script:MonitorUrl) { return }
-    $pct  = if ($Total -gt 0) { [int][Math]::Round(($Completed / $Total) * 100) } else { 0 }
-    $uri  = "$script:MonitorUrl/progress"
-    $body = [ordered]@{
-        Computername = $env:COMPUTERNAME
-        MAC          = $macAddress
-        Phase        = 'Windows'
-        Status       = $Status
-        Description  = $Description
-        Group        = $Group
-        StepId       = $StepId
-        Completed    = $Completed
-        Total        = $Total
-        Percent      = $pct
-        Timestamp    = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-    } | ConvertTo-Json -Compress
-    Write-Log "Monitor POST -> $uri | Status=$Status Percent=$pct% ($Completed/$Total) Step='$StepId'" -ForegroundColor DarkGray
-    # Retry on failure: the first post after an idle gap often times out while a
-    # cold TCP/TLS connection and the IIS handler warm up; the next attempt reuses
-    # the now-warm connection and succeeds. Best-effort - never blocks deployment.
-    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
-        try {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $null = Invoke-RestMethod -Uri $uri -Method Post `
-                -Body $body -ContentType 'application/json' -TimeoutSec 5 -ErrorAction Stop `
-                -SkipCertificateCheck
-            $sw.Stop()
-            $onAttempt = if ($attempt -gt 1) { " on attempt $attempt/$MaxAttempts" } else { '' }
-            Write-Log "Monitor POST OK <- Status=$Status Percent=$pct% ($([int]$sw.ElapsedMilliseconds) ms)$onAttempt" -ForegroundColor DarkGray
-            return
-        } catch {
-            Write-Log "Monitor POST FAILED (attempt $attempt/$MaxAttempts) <- Status=$Status Percent=$pct% : $($_.Exception.Message)" -Level WARN
-            if ($attempt -lt $MaxAttempts) { Start-Sleep -Milliseconds 500 }
-        }
-    }
+    $null = Send-NDTMonitorProgress -MonitorUrl $script:MonitorUrl -Computername $env:COMPUTERNAME -MAC ([string]$macAddress) `
+        -Phase Windows -Status $Status -Description $Description -Group $Group -StepId $StepId -Completed $Completed -Total $Total `
+        -MaxAttempts $MaxAttempts -LogSuccess -Log { param($Message, $Level) Write-Log $Message -Level $Level -ForegroundColor DarkGray }
 }
 
 $winlogonPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
@@ -199,7 +170,8 @@ function Complete-Step {
     Save-StepProgress
 }
 
-try { $sysIP = (Get-NetIPAddress -AddressFamily IPv4 -Type Unicast | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|Tunnel' } | Select-Object -First 1 -ExpandProperty IPAddress) } catch { $sysIP = 'unknown' }
+$sysIP = & "$PSScriptRoot\Get-IPAddress.ps1"
+if (-not $sysIP) { $sysIP = 'unknown' }
 
 # settings.json is written fresh by Copy-Install.ps1 and read once here (MAC, NDT Monitor URL, AutoLogon).
 $settings = $null

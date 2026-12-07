@@ -17,7 +17,8 @@ param(
 
 try { . "$PSScriptRoot\Import-NDTModule.ps1" }
 catch { Write-Error $_.Exception.Message; exit 1 }
-$defaultTemplatePath = "Z:\Scripts\unattend2026\unattend.xml"
+$shareRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$defaultTemplatePath = Join-Path $PSScriptRoot 'unattend.xml'
 $outputPath = $OutputPath
 
 Write-Host "Using MAC Address: $MACAddress" -ForegroundColor Yellow
@@ -25,7 +26,7 @@ Write-Host "Using MAC Address: $MACAddress" -ForegroundColor Yellow
 # Machine config = CustomSettings.json merged with Control\Projects
 $machineConfig = $Machine
 if (-not $machineConfig) {
-    try { $config = Get-NDTMachine -LocalPath 'Z:\' }
+    try { $config = Get-NDTMachine -LocalPath $shareRoot }
     catch { Write-Error $_.Exception.Message; exit 1 }
     $machineConfig = $config.$MACAddress
     if (-not $machineConfig) {
@@ -35,7 +36,7 @@ if (-not $machineConfig) {
 }
 $sectionsCatalog = $SectionCatalog
 if (-not $sectionsCatalog) {
-    $sectionsCatalog = Get-Content -Path 'Z:\Control\Sections.json' -Raw | ConvertFrom-Json
+    $sectionsCatalog = Get-Content -Path (Join-Path $shareRoot 'Control\Sections.json') -Raw | ConvertFrom-Json
 }
 
 # Resolve the unattend template. The machine's OS entry in OS.json (the OS may come from the
@@ -44,7 +45,7 @@ if (-not $sectionsCatalog) {
 # used. The override is OS-bound, not per-machine, so every machine of that OS gets the same
 # answer file automatically.
 $templatePath = $defaultTemplatePath
-$osImage = Resolve-NDTOsImage -Machine $machineConfig -SectionCatalog $sectionsCatalog -LocalPath 'Z:\'
+$osImage = Resolve-NDTOsImage -Machine $machineConfig -SectionCatalog $sectionsCatalog -LocalPath $shareRoot
 if ($osImage -and $osImage.UnattendPath) {
     if (-not (Test-Path $osImage.UnattendPath)) {
         Write-Warning "Unattend template '$($osImage.UnattendPath)' not found - falling back to default."
@@ -94,12 +95,7 @@ foreach ($entry in $effectiveSettings.GetEnumerator()) {
     if ($unattendContent -match [regex]::Escape($placeholder)) {
         $unattendContent = $unattendContent -replace [regex]::Escape($placeholder), $propertyValue
 
-        $displayValue = if ($entry.Key -match 'Password') {
-            $visibleChars = [Math]::Min(3, $propertyValue.Length)
-            $propertyValue.Substring(0, $visibleChars) + ('*' * [Math]::Max(0, $propertyValue.Length - $visibleChars))
-        } else {
-            $propertyValue
-        }
+        $displayValue = if ($entry.Key -match 'Password') { Format-NDTSecret $propertyValue } else { $propertyValue }
         Write-Host "Replaced $placeholder with $displayValue" -ForegroundColor Gray
     }
 }
@@ -193,12 +189,7 @@ foreach ($property in $machineConfig.PSObject.Properties) {
     }
     
     # Mask password in display output
-    $displayValue = if ($property.Name -match 'Password') {
-        $visibleChars = [Math]::Min(3, $property.Value.Length)
-        $property.Value.Substring(0, $visibleChars) + ('*' * [Math]::Max(0, $property.Value.Length - $visibleChars))
-    } else {
-        $property.Value
-    }
+    $displayValue = if ($property.Name -match 'Password') { Format-NDTSecret $property.Value } else { $property.Value }
     
     Write-Host "    $($property.Name): $displayValue"
 }
@@ -208,12 +199,7 @@ foreach ($section in $sections.GetEnumerator()) {
     Write-Host "`n  $($section.Key) Settings:" -ForegroundColor Yellow
     foreach ($property in $section.Value.PSObject.Properties) {
         # Mask password fields
-        $displayValue = if ($property.Name -match 'Password') {
-            $visibleChars = [Math]::Min(3, $property.Value.Length)
-            $property.Value.Substring(0, $visibleChars) + ('*' * [Math]::Max(0, $property.Value.Length - $visibleChars))
-        } else {
-            $property.Value
-        }
+        $displayValue = if ($property.Name -match 'Password') { Format-NDTSecret $property.Value } else { $property.Value }
         Write-Host "    $($property.Name): $displayValue"
     }
 }
@@ -226,8 +212,7 @@ foreach ($section in $sections.GetEnumerator()) {
     
     # Mask password fields if they exist
     if ($sectionData.Password) {
-        $visibleChars = [Math]::Min(3, $sectionData.Password.Length)
-        $sectionData.Password = $sectionData.Password.Substring(0, $visibleChars) + ('*' * [Math]::Max(0, $sectionData.Password.Length - $visibleChars))
+        $sectionData.Password = Format-NDTSecret $sectionData.Password
     }
     
     Write-Host "  $($section.Key): $($sectionData | ConvertTo-Json -Compress)"
