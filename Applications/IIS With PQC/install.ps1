@@ -4,8 +4,17 @@
     and post-quantum (ML-KEM hybrid) key exchange when the OS exposes it.
 
 .DESCRIPTION
-    Run as a PowerShell 5.1 action ("PowerShell": "powershell5" in DeploymentActions.json);
-    IIS and the WebAdministration module are unreliable in PowerShell 7.
+    PREREQUISITES - checked first; when one fails the script logs the reason and exits 1
+    WITHOUT changing anything (the deployment stops at this step):
+    - Windows PowerShell 5.1 (Desktop edition). Configure the action with
+      "PowerShell": "powershell5" in DeploymentActions.json: the WebAdministration module and
+      its IIS: drive (IIS:\SslBindings) do not work in PowerShell 7.
+    - An OS whose Schannel supports ML-KEM: build 26100/26200 with KB5099536 (UBR 33158,
+      July 2026) or later, or any newer build. Patch the server (or deploy from a patched
+      reference image) and re-run the action. Enable-TlsEccCurve accepts the group name on
+      any build, but an unpatched Schannel then resets every handshake that carries an ML-KEM
+      key share (Edge/Chrome/Firefox send one by default), which is why the build is checked
+      up front instead of trusting the cmdlet.
 
     HTTP.sys per-binding flags (disablelegacytls, disabletls12) are set on every certificate
     binding. Machine-wide changes:
@@ -21,13 +30,7 @@
 
     PQC: the ML-KEM hybrid group X25519_MLKEM768 (Schannel name; the IETF/OpenSSL spelling
     X25519MLKEM768 is NOT recognised by Schannel and is removed if an earlier run added it) is
-    enabled explicitly at priority 0 - only on a build whose Schannel supports it: build 26100
-    (Server 2025) with KB5099536 (UBR 33158, July 2026) or later, or any newer build.
-    Enable-TlsEccCurve accepts the name on any build, but an unpatched Schannel then resets
-    every handshake that carries an ML-KEM key share (Edge/Chrome/Firefox send one by default),
-    so on an older build the group is removed if present and the log says which update is
-    needed; re-run this action after patching. PQC never fails the step; the TLS 1.3
-    hardening always continues. Any other ML-KEM groups already enabled are kept.
+    enabled explicitly at priority 0. Any other ML-KEM groups already enabled are kept.
 
     Note: `netsh http update sslcert` replaces the binding record, so other per-binding
     HTTP.sys flags (client cert negotiation, etc.) revert to defaults. Re-run this script
@@ -51,8 +54,26 @@ function Write-Log {
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) { throw 'Must run elevated.' }
 
-$ubr = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).UBR
-Write-Log "Starting IIS TLS 1.3 / PQC hardening (PowerShell $($PSVersionTable.PSVersion), build $([Environment]::OSVersion.Version), UBR $ubr)"
+$ubr = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).UBR
+$build = [Environment]::OSVersion.Version.Build
+Write-Log "Starting IIS TLS 1.3 / PQC hardening (PowerShell $($PSVersionTable.PSVersion), build $build, UBR $ubr)"
+
+# 0. Prerequisites. Nothing is changed when one fails.
+# 0a. Windows PowerShell 5.1: WebAdministration's IIS: drive is not available in PowerShell 7
+if ($PSVersionTable.PSEdition -ne 'Desktop') {
+    Write-Log "ERROR: prerequisite not met - running under PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition)). Requires Windows PowerShell 5.1: set `"PowerShell`": `"powershell5`" on this action in DeploymentActions.json. Nothing was changed."
+    exit 1
+}
+
+# 0b. Schannel with ML-KEM support. 26100 (Server 2025) and 26200 share servicing
+#     and the UBR; newer builds ship with it.
+$minUbr = 33158
+$pqcSupported = ($build -gt 26200) -or ($build -in 26100, 26200 -and $ubr -ge $minUbr)
+if (-not $pqcSupported) {
+    Write-Log "ERROR: prerequisite not met - build $build.$ubr does not support PQC (ML-KEM) in Schannel. Requires build 26100 with KB5099536 (UBR $minUbr, July 2026) or later. Patch the server or deploy from a patched reference image, then re-run this action. Nothing was changed."
+    exit 1
+}
+Write-Log "Prerequisites met: Windows PowerShell $($PSVersionTable.PSVersion); build $build.$ubr supports PQC (ML-KEM) in Schannel"
 
 $rebootRequired = $false
 
@@ -87,11 +108,9 @@ foreach ($protocol in 'TLS 1.0', 'TLS 1.1') {
     $rebootRequired = $true
 }
 
-# 2. PQC key exchange - best effort, only where Schannel supports it
+# 2. PQC key exchange (support verified in step 0)
 $pqcGroup = 'X25519_MLKEM768'
 $wrongPqcName = 'X25519MLKEM768'
-$build = [Environment]::OSVersion.Version.Build
-$pqcSupported = ($build -gt 26100) -or ($build -eq 26100 -and $ubr -ge 33158)
 try {
     $curves = @(foreach ($c in (Get-TlsEccCurve)) { [string]$c })
     Write-Log "Schannel groups before: $($curves -join ', ')"
@@ -104,15 +123,7 @@ try {
         $curves = @(foreach ($c in (Get-TlsEccCurve)) { [string]$c })
     }
 
-    if (-not $pqcSupported) {
-        # Configured but unsupported, Schannel resets handshakes that carry an ML-KEM key share
-        if ($curves -contains $pqcGroup) {
-            Disable-TlsEccCurve -Name $pqcGroup
-            Write-Log "Removed $pqcGroup - not supported by Schannel on this build"
-            $rebootRequired = $true
-        }
-        Write-Log "PQC: not enabled - build $build UBR $ubr. Server 2025 needs KB5099536 (UBR 33158) or later; install it and re-run this action. TLS 1.3 hardening continues."
-    } elseif ($curves.Count -gt 0 -and $curves[0] -eq $pqcGroup) {
+    if ($curves.Count -gt 0 -and $curves[0] -eq $pqcGroup) {
         Write-Log "PQC hybrid group already at priority 0: $pqcGroup"
     } else {
         # Already enabled lower in the list: remove first so it can be re-added at position 0
@@ -123,12 +134,10 @@ try {
 
     $curves = @(foreach ($c in (Get-TlsEccCurve)) { [string]$c })
     Write-Log "Schannel groups after: $($curves -join ', ')"
-    if ($pqcSupported) {
-        if ($curves.Count -gt 0 -and $curves[0] -eq $pqcGroup) {
-            Write-Log "PQC hybrid group configured at priority 0: $pqcGroup (offered after the next reboot if changed now)"
-        } else {
-            Write-Log "PQC: $pqcGroup could not be placed at priority 0 (Group Policy ECC Curve Order?). TLS 1.3 hardening continues."
-        }
+    if ($curves.Count -gt 0 -and $curves[0] -eq $pqcGroup) {
+        Write-Log "PQC hybrid group configured at priority 0: $pqcGroup (offered after the next reboot if changed now)"
+    } else {
+        Write-Log "PQC: $pqcGroup could not be placed at priority 0 (Group Policy ECC Curve Order?). TLS 1.3 hardening continues."
     }
 } catch {
     Write-Log "PQC: $pqcGroup could not be configured, $($_.Exception.Message). TLS 1.3 hardening continues."
