@@ -1,7 +1,9 @@
 # Enables Microsoft Store auto-updates and consumer experiences in the OFFLINE image (run from WinPE after the image is applied).
 # PS 5.1 compatible. Port of Config-EnableWindowsStoreUpdates.wsf.
+# SystemDrive defaults to NDT_TARGETDRIVE (set by install.ps1 in a reference session, where the
+# reference disk may not be C:), else C: (PostPEScript: the freshly applied image).
 param(
-    [string]$SystemDrive = 'C:'
+    [string]$SystemDrive = $(if ($env:NDT_TARGETDRIVE) { $env:NDT_TARGETDRIVE } else { 'C:' })
 )
 
 function Write-Log {
