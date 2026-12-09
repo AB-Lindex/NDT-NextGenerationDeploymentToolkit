@@ -13,18 +13,21 @@
     - TLS 1.0 and TLS 1.1 are disabled on the Schannel SERVER side (Enabled=0,
       DisabledByDefault=1), because Server 2025 still negotiates them for inbound connections
       despite disablelegacytls. This also applies to other inbound Schannel services (RDP,
-      WinRM, SQL). The Client side (outbound connections) is NOT touched. Schannel reads these
-      keys at boot: a reboot is required before they take effect (logged when changed).
+      WinRM, SQL). The Client side (outbound connections) is NOT touched.
+
+    REBOOT: Schannel reads the protocol keys, the cipher suite order and the group (ECC curve)
+    order at boot only. When any of them is changed the log ends with REBOOT REQUIRED; add a
+    Reboot step after this action in DeploymentGroups.json. Until the reboot, PQC is not offered.
 
     PQC: the ML-KEM hybrid group X25519_MLKEM768 (Schannel name; the IETF/OpenSSL spelling
     X25519MLKEM768 is NOT recognised by Schannel and is removed if an earlier run added it) is
-    enabled explicitly at priority 0. Server 2025 needs KB5099536 (build 26100.33158, July 2026)
-    or later; the UBR is logged. No OS version check is made - support is detected by
-    capability, so the same script runs on any build that has the group. Get-TlsEccCurve lists only enabled
-    groups, so it cannot be used to detect support beforehand; success is verified by reading
-    the list back afterwards. PQC is best effort and never fails the step: on a build without
-    ML-KEM this is logged and the TLS 1.3 hardening continues. Any other ML-KEM groups already
-    enabled are kept.
+    enabled explicitly at priority 0 - only on a build whose Schannel supports it: build 26100
+    (Server 2025) with KB5099536 (UBR 33158, July 2026) or later, or any newer build.
+    Enable-TlsEccCurve accepts the name on any build, but an unpatched Schannel then resets
+    every handshake that carries an ML-KEM key share (Edge/Chrome/Firefox send one by default),
+    so on an older build the group is removed if present and the log says which update is
+    needed; re-run this action after patching. PQC never fails the step; the TLS 1.3
+    hardening always continues. Any other ML-KEM groups already enabled are kept.
 
     Note: `netsh http update sslcert` replaces the binding record, so other per-binding
     HTTP.sys flags (client cert negotiation, etc.) revert to defaults. Re-run this script
@@ -51,6 +54,8 @@ if (-not $isAdmin) { throw 'Must run elevated.' }
 $ubr = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).UBR
 Write-Log "Starting IIS TLS 1.3 / PQC hardening (PowerShell $($PSVersionTable.PSVersion), build $([Environment]::OSVersion.Version), UBR $ubr)"
 
+$rebootRequired = $false
+
 # 1. TLS 1.3 cipher suites (all AEAD). Enabled in the Schannel list; legacy suites are left alone
 #    because TLS 1.2 and older are refused per binding below.
 $tls13Suites = 'TLS_AES_256_GCM_SHA384', 'TLS_AES_128_GCM_SHA256', 'TLS_CHACHA20_POLY1305_SHA256'
@@ -62,12 +67,12 @@ foreach ($suite in $tls13Suites) {
     } else {
         Enable-TlsCipherSuite -Name $suite
         Write-Log "Cipher suite enabled: $suite"
+        $rebootRequired = $true
     }
 }
 
 # 1b. Disable TLS 1.0 / 1.1 for inbound connections (Schannel server side, machine-wide)
 $schannelProtocols = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'
-$rebootRequired = $false
 foreach ($protocol in 'TLS 1.0', 'TLS 1.1') {
     $key = Join-Path $schannelProtocols "$protocol\Server"
     $current = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
@@ -82,9 +87,11 @@ foreach ($protocol in 'TLS 1.0', 'TLS 1.1') {
     $rebootRequired = $true
 }
 
-# 2. PQC key exchange - best effort
+# 2. PQC key exchange - best effort, only where Schannel supports it
 $pqcGroup = 'X25519_MLKEM768'
 $wrongPqcName = 'X25519MLKEM768'
+$build = [Environment]::OSVersion.Version.Build
+$pqcSupported = ($build -gt 26100) -or ($build -eq 26100 -and $ubr -ge 33158)
 try {
     $curves = @(foreach ($c in (Get-TlsEccCurve)) { [string]$c })
     Write-Log "Schannel groups before: $($curves -join ', ')"
@@ -93,26 +100,38 @@ try {
     if ($curves -contains $wrongPqcName) {
         Disable-TlsEccCurve -Name $wrongPqcName
         Write-Log "Removed unrecognised group name: $wrongPqcName"
+        $rebootRequired = $true
         $curves = @(foreach ($c in (Get-TlsEccCurve)) { [string]$c })
     }
 
-    if ($curves.Count -gt 0 -and $curves[0] -eq $pqcGroup) {
+    if (-not $pqcSupported) {
+        # Configured but unsupported, Schannel resets handshakes that carry an ML-KEM key share
+        if ($curves -contains $pqcGroup) {
+            Disable-TlsEccCurve -Name $pqcGroup
+            Write-Log "Removed $pqcGroup - not supported by Schannel on this build"
+            $rebootRequired = $true
+        }
+        Write-Log "PQC: not enabled - build $build UBR $ubr. Server 2025 needs KB5099536 (UBR 33158) or later; install it and re-run this action. TLS 1.3 hardening continues."
+    } elseif ($curves.Count -gt 0 -and $curves[0] -eq $pqcGroup) {
         Write-Log "PQC hybrid group already at priority 0: $pqcGroup"
     } else {
         # Already enabled lower in the list: remove first so it can be re-added at position 0
         if ($curves -contains $pqcGroup) { Disable-TlsEccCurve -Name $pqcGroup }
         Enable-TlsEccCurve -Name $pqcGroup -Position 0
+        $rebootRequired = $true
     }
 
     $curves = @(foreach ($c in (Get-TlsEccCurve)) { [string]$c })
     Write-Log "Schannel groups after: $($curves -join ', ')"
-    if ($curves.Count -gt 0 -and $curves[0] -eq $pqcGroup) {
-        Write-Log "PQC hybrid group enabled at priority 0: $pqcGroup"
-    } else {
-        Write-Log "PQC: $pqcGroup is not active on this build. Server 2025 needs KB5099536 (UBR 33158) or later - install it and re-run; TLS 1.3 hardening continues."
+    if ($pqcSupported) {
+        if ($curves.Count -gt 0 -and $curves[0] -eq $pqcGroup) {
+            Write-Log "PQC hybrid group configured at priority 0: $pqcGroup (offered after the next reboot if changed now)"
+        } else {
+            Write-Log "PQC: $pqcGroup could not be placed at priority 0 (Group Policy ECC Curve Order?). TLS 1.3 hardening continues."
+        }
     }
 } catch {
-    Write-Log "PQC: $pqcGroup could not be enabled, $($_.Exception.Message). TLS 1.3 hardening continues."
+    Write-Log "PQC: $pqcGroup could not be configured, $($_.Exception.Message). TLS 1.3 hardening continues."
 }
 
 # 3. Per-binding HTTP.sys flags on every IIS certificate binding
@@ -147,7 +166,7 @@ foreach ($b in $bindings) {
 }
 
 if ($rebootRequired) {
-    Write-Log 'Done. REBOOT REQUIRED: the Schannel TLS 1.0/1.1 server-side changes take effect only after a restart. HTTP.sys binding flags apply to new connections immediately.'
+    Write-Log 'Done. REBOOT REQUIRED: Schannel reads the protocol keys, cipher suite order and group order (PQC) only at boot. HTTP.sys binding flags apply to new connections immediately.'
 } else {
     Write-Log 'Done. HTTP.sys applies the flags to new connections immediately; no IIS restart or reboot is required.'
 }
