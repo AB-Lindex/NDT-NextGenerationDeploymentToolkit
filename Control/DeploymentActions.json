@@ -246,6 +246,10 @@
     "CertificatePwd"
   ]
   },
+  "Create Certificate Templates": {
+    "Script": "\\Applications\\PKI\\Enterprise CA\\Create-CertificateTemplates.ps1",
+    "Description": "Create and publish certificate templates (run on the enterprise CA)"
+  },
   "InstallPSGallery": {
     "Script": "\\Applications\\PSGallery\\install.ps1",
     "Description": "Install PowerShell Gallery",
