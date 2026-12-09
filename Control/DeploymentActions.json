@@ -76,6 +76,11 @@
     "Script": "\\Applications\\IIS 2025\\IIS - RolesAndFeatures.ps1",
     "Description": "Install IIS roles and features"
   },
+  "IIS Remote Management": {
+    "Script": "\\Applications\\IIS 2025\\IIS - Remote Management.ps1",
+    "Description": "Enable IIS remote management (WMSvc, TCP/8172, self-signed certificate)",
+    "PowerShell": "powershell5"
+  },
   "InstallWDS": {
     "Script": "\\Applications\\WDS\\Install.ps1",
     "Description": "Install Windows Deployment Services role"

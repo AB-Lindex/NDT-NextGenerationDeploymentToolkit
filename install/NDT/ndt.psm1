@@ -1394,6 +1394,13 @@ function New-NDTPEImage {
         New-NDTPEImage -RegisterOnly
 
     .EXAMPLE
+        Get-ChildItem Cert:\LocalMachine\Root | Select-Object Subject, Thumbprint
+        New-NDTPEImage -RootCACertName 'Contoso Root CA'
+
+        Finds the subject of the internal root CA, then builds the image with that
+        certificate injected so WinPE trusts internal HTTPS (e.g. an HTTPS NDT Monitor).
+
+    .EXAMPLE
         New-NDTPEImage -PS7 -SkipWDS -SkipISO -Verbose
     #>
     [CmdletBinding(SupportsShouldProcess)]

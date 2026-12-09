@@ -179,6 +179,10 @@
     "Step10": {
       "Description": "Install IIS roles and features",
       "Reference": "Install IIS"
+    },
+    "Step20": {
+      "Description": "Enable IIS remote management",
+      "Reference": "IIS Remote Management"
     }
   },
   "RootCA": {
