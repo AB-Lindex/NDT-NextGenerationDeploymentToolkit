@@ -545,11 +545,11 @@ See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 
 ## In progress / planned / done
 
-- Reference image creation - Done for servers
+- Reference image creation - Done for server 2022 and 2025, and done for at least Win 11 Enterprise
 - Build script to set up the NDT server - Done
 - Create Pause step, just like MDT - Done
-- Create an F8 similar solution in PE - Done
-- Core, gui and alse Windows 11 - Done
+- Create an F8 solution in PE - Done and no more just similar but actual F8 experience
+- Core, gui and also Windows 11 - Done
 - Simple update of NDT deployment share - Done
 - inject drivers into PE and OS - Done
 - PE with PS7 support - Done
@@ -559,6 +559,6 @@ See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 - Terminal form for adding computers (New-NDTComputerTui) - Done
 - Reference creation for Windows 11 - In progress
 - multiple .json files for machine entries - Done
-- Task Sequence simular steps in PE after wim apply - Done
-- Task Sequence simular steps in PE in capture environment - Done
+- Task Sequence similar steps in PE after wim apply - Done
+- Task Sequence similar steps in PE in capture environment - Done
 
