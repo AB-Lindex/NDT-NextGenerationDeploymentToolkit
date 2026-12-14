@@ -52,8 +52,10 @@ Deploy2026/                        ← root of the SMB share (\\dc01.corp.dev\De
 │   ├── Import-NDTModule.ps1       ← dot-sourced by the deploy scripts: imports the NDT module from the share (`install\NDT`), throws if missing (run Update-NDT)
 │   ├── Copy-Install.ps1           ← drops install2026.ps1 + settings.json into the deployment folder (-DeployDir)
 │   ├── Start-Refresh.ps1          ← in-OS launcher: validates MAC/OS/WIM, stages boot2026.iso PE to C:\NDT-PE, one-shot ramdisk BCD entry, reboots into the normal WinPE install.ps1 flow (re-image in place)
+│   ├── Wait-F8Shell.ps1           ← WinPE only: waits until every F8 prompt (cmd.exe child of NDTF8.exe) is closed; called by install.ps1 before `wpeutil Reboot` and by Wipe-Disk.ps1 before `wpeutil shutdown`
 │   └── WindowsPE/
 │       ├── Unattend.xml           ← WinPE auto-run unattend (wpeinit → install.ps1)
+│       ├── NDTF8.cs               ← F8 listener source (RegisterHotKey F8 → new cmd.exe); compiled by New-NDTPEImage with the in-box .NET Framework 4 csc.exe (C# 5, plain ASCII) into X:\Deploy\NDTF8.exe, started first by the generated StartDeploy.cmd. The deployment runs in the StartDeploy.cmd window (no permanent second shell); if install.ps1 ends without rebooting it drops to `cmd /k` (EXIT ends winpeshl = WinPE restart)
 │       └── Deploy/
 │           └── install.ps1        ← WinPE launcher: connects to the share by UNC, reads NDTDeployDrive from the `Deploy` section of Sections.json (default Z:), maps that drive from X:\Deploy\settings.json credentials, calls install.ps1 (a change here needs a PE boot image rebuild)
 ├── Logs/progress/                 ← NDT Monitor data: <MAC>.json (latest state) + audit-<date>.jsonl (history)
@@ -89,6 +91,8 @@ Deploy2026/                        ← root of the SMB share (\\dc01.corp.dev\De
 9. Run BCDBoot (UEFI: `/f UEFI /s S:` ; BIOS: `/f BIOS /s C:`), set BCD timeout 0, then `wpeutil Reboot`.
 
 Throughout Phase 1, `install.ps1` reports progress to the NDT Monitor (best-effort) — `Phase: WinPE` updates at config-validated, partitioning, applying image, image applied, and rebooting. `MonitorUrl` is resolved from the machine's deploy section in `Sections.json`; if absent, reporting is silently disabled and never blocks deployment.
+
+**F8 command prompt (MDT/ConfigMgr parity):** F8 opens a cmd.exe at any time in WinPE; every WinPE restart/shutdown NDT triggers (`install.ps1` end + `Install:NO`, `Wipe-Disk.ps1`) first runs `Wait-F8Shell.ps1`, which blocks until all F8 prompts are closed (posts a monitor update while waiting). Any new script that calls `wpeutil Reboot|Shutdown` must call it too.
 
 ### Phase 2 — First boot (`install2026.ps1`, PS 5)
 

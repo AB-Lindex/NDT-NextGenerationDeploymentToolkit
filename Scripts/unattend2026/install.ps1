@@ -178,6 +178,7 @@ function Stop-IfInstallDisabled {
         Write-Log "Install is set to NO for MAC: $macAddress ($($Machine.Computername))" -ForegroundColor Yellow
         Write-Log "Deployment is disabled for this machine. Rebooting in 10 seconds..." -ForegroundColor Yellow
         Start-Sleep -Seconds 10
+        $null = & (Join-Path $PSScriptRoot 'Wait-F8Shell.ps1') -Log { param($Message, $Level) Write-Log $Message -Level $Level }
         wpeutil Reboot
         exit 0
     }
@@ -660,4 +661,8 @@ BCDEdit.exe /timeout 0
 
 Write-Log "Rebooting..." -ForegroundColor Green
 Send-PEProgress -Description 'Rebooting to Windows' -Percent 50
+# An open F8 command prompt holds the reboot (MDT / ConfigMgr behaviour).
+$null = & (Join-Path $PSScriptRoot 'Wait-F8Shell.ps1') -Log $peLog -OnWait {
+    Send-PEProgress -Description 'Waiting for the F8 command prompt to be closed before rebooting' -Percent 50
+}
 wpeutil Reboot

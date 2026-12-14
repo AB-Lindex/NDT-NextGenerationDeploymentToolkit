@@ -31,6 +31,11 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Output "  [OK] Disk $DiskNumber wiped"
 
+# An open F8 command prompt holds the shutdown (helper on the share; skipped if this share predates it).
+$shareRoot = if ($env:NDT_SHAREROOT) { $env:NDT_SHAREROOT } else { 'Z:\' }
+$waitF8    = Join-Path $shareRoot 'Scripts\unattend2026\Wait-F8Shell.ps1'
+if (Test-Path -LiteralPath $waitF8) { $null = & $waitF8 }
+
 Write-Output "  Shutting down..."
 wpeutil shutdown
 exit 0

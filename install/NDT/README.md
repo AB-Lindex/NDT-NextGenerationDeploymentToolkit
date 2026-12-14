@@ -64,7 +64,7 @@ Watch-NDTDeployment -Computername srv05
 | `Install-NDT` | Bootstrap a new deployment share (download code, stamp credentials, create SMB share, give the deploy account NTFS Read on the share and Modify on `Operating Systems`, `Reference` and `Logs\progress`, install the monitor). |
 | `Update-NDT` | In-place upgrade that refreshes code while preserving Control config, credentials, WIMs, certificates, and logs. |
 | `Install-NDTMonitor` | Install the NDT Monitor IIS progress web service (idempotent). |
-| `New-NDTPEImage` | Build the WinPE boot WIM, two bootable ISOs (Gen 1 hybrid + Gen 2 UEFI no-prompt), inject drivers, and update the WDS boot image. Switches: `-SkipISO`, `-SkipWDS`, `-RegisterOnly`, `-DriverPath`, `-DeploySection`, `-RootCACertName`, `-PS7` (experimental). |
+| `New-NDTPEImage` | Build the WinPE boot WIM, two bootable ISOs (Gen 1 hybrid + Gen 2 UEFI no-prompt), inject drivers and the F8 command prompt, and update the WDS boot image. Switches: `-SkipISO`, `-SkipWDS`, `-RegisterOnly`, `-DriverPath`, `-DeploySection`, `-RootCACertName`, `-PS7` (experimental). |
 | `Get-NDTComputer` / `Add-NDTComputer` / `Set-NDTComputer` / `Remove-NDTComputer` | Manage per-machine entries in `CustomSettings.json` and in `Control\Projects\**\*.json` (see below). |
 | `Remove-NDTProgress` | Delete a computer's NDT Monitor progress file (called by `Add-`/`Remove-NDTComputer`). |
 | `Get-NDTOs` / `Add-NDTOs` / `Set-NDTOs` / `Remove-NDTOs` | Manage the OS catalog in `OS.json`. |
@@ -137,6 +137,18 @@ Other `New-NDTPEImage` inputs:
 - **Drivers**: everything under `Drivers\PE` (or `-DriverPath`) is injected with `DISM /Add-Driver /Recurse /ForceUnsigned`, so WinPE can see NICs and storage it lacks (e.g. VMware `vmxnet3`/`pvscsi`). Drivers for the deployed OS live in `Drivers\OS\<Platform>` and are injected by `install.ps1`, not by this command.
 - **Internal HTTPS**: `-RootCACertName <subject>` exports that root certificate from this host and imports it into WinPE at boot, so the NDT Monitor can use an internal-CA HTTPS endpoint.
 - **`-PS7`**: experimental image with PowerShell 7 inside WinPE, written to separate `boot2026-ps7.*` files so the production image is never overwritten. Unsupported by Microsoft.
+
+### F8 command prompt
+
+Every image built by `New-NDTPEImage` has the MDT / ConfigMgr F8 behaviour: press F8
+in WinPE (also while it waits for the network) to open a command prompt; each press
+opens another one. WinPE does not restart or shut down (end of the WinPE phase,
+`Install:NO`, reference-session disk wipe) until every F8 prompt is closed, and the
+NDT Monitor shows that it is waiting. The deployment runs in the main window; if it
+ends without restarting, that window becomes a debug shell and `EXIT` there restarts
+WinPE. The listener (`X:\Deploy\NDTF8.exe`) is compiled during the build from
+`Scripts\unattend2026\WindowsPE\NDTF8.cs` with the .NET Framework 4 `csc.exe` that
+ships with Windows. Rebuild older boot images to get it.
 
 ## NDT Monitor
 

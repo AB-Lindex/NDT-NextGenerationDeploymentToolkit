@@ -1312,8 +1312,11 @@ function New-NDTPEImage {
           4. Adds required WinPE optional packages in dependency order:
              WinPE-WMI, WinPE-NetFx, WinPE-Scripting, WinPE-PowerShell,
              WinPE-StorageWMI, WinPE-DismCmdlets.
-          5. Injects the Deploy folder (install.ps1 + settings.json) and
-             Unattend.xml (wpeinit + install.ps1 autorun) into the mounted image.
+          5. Injects the Deploy folder (install.ps1 + settings.json), the F8
+             listener (NDTF8.exe, compiled from WindowsPE\NDTF8.cs with the
+             in-box .NET Framework csc.exe) and StartDeploy.cmd / winpeshl.ini
+             into the mounted image. F8 in WinPE opens a command prompt and
+             WinPE does not restart until every F8 prompt is closed.
           6. Commits the WIM and copies it to Boot\boot2026.wim.
           7. Updates the WDS boot image (unless -SkipWDS is specified).
           8. Creates two bootable ISOs (unless -SkipISO is specified):
@@ -1545,6 +1548,27 @@ To skip WDS and build the WIM only:
             throw "RootCACertName '$RootCACertName' matched no certificate in Cert:\LocalMachine\Root. Run: Get-ChildItem Cert:\LocalMachine\Root | Select-Object Subject, Thumbprint"
         }
         Write-Host "  [OK] Root CA cert pre-flight: $($rootMatch.Count) match(es) for '$RootCACertName'" -ForegroundColor Green
+    }
+
+    # -- Pre-flight: compile the F8 listener (NDTF8.exe) BEFORE the build -------
+    # WinPE has no compiler, so the C# source is built here with the in-box .NET Framework csc.exe
+    # and injected in Step 5. Fails fast, before copype/mount.
+    $f8Exe = $null
+    if (-not $RegisterOnly) {
+        $f8Source = Join-Path $winPEScriptDir 'NDTF8.cs'
+        if (-not (Test-Path $f8Source)) {
+            throw "F8 listener source not found at: $f8Source - run Update-NDT to refresh the share."
+        }
+        $csc = @('Framework64', 'Framework') |
+            ForEach-Object { Join-Path $env:WINDIR "Microsoft.NET\$_\v4.0.30319\csc.exe" } |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $csc) { throw 'csc.exe (.NET Framework 4.x) not found on this host - it is needed to build the F8 listener.' }
+        $f8Dir = Join-Path $env:TEMP 'ndt-f8'
+        if (-not (Test-Path $f8Dir)) { $null = New-Item -Path $f8Dir -ItemType Directory -Force }
+        $f8Exe = Join-Path $f8Dir 'NDTF8.exe'
+        $cscOut = & $csc /nologo /target:winexe /optimize+ "/out:$f8Exe" $f8Source 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Compiling the F8 listener failed (csc exit $LASTEXITCODE):`n$($cscOut -join "`n")" }
+        Write-Host '  [OK] F8 listener compiled (NDTF8.exe)' -ForegroundColor Green
     }
 
     # -- Resolve the PowerShell 7 zip (only with -PS7; download if no local path) -
@@ -1779,44 +1803,57 @@ To skip WDS and build the WIM only:
                 $rootCertImportLine = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File X:\Deploy\Import-RootCerts.ps1'
             }
 
+            # F8 listener (compiled in the pre-flight above).
+            if ($f8Exe) {
+                Copy-Item -Path $f8Exe -Destination $wimDeployDir -Force
+                Write-Host '  [OK] NDTF8.exe (F8 command prompt) -> X:\Deploy\NDTF8.exe' -ForegroundColor Gray
+            }
+
             # Generate StartDeploy.cmd directly into X:\Deploy\ inside the WIM.
             #
-            # The MDT pattern: launch the deployment script in a NEW window with
-            # 'start', so this cmd.exe window stays alive as a permanent debug shell.
-            # The user gets two windows from the moment PE boots:
-            #   Window 1 (this cmd)  -  free debug shell, the share is mapped by the launcher (Z: by default)
-            #   Window 2             -  the running install.ps1
-            # No F8 polling, no HTA, no bddrun.exe needed.
+            # The MDT / ConfigMgr pattern: the deployment runs in this window and F8
+            # opens a command prompt at any time (NDTF8.exe, started first so F8 also
+            # works while wpeinit waits for the network). install.ps1 holds the
+            # WinPE reboot until every F8 prompt is closed (Wait-F8Shell.ps1).
+            # When install.ps1 ends without rebooting (error, X at the launcher's
+            # retry prompt) this window drops to a debug shell; EXIT there ends
+            # winpeshl, which restarts WinPE.
             #
             # With -PS7 the launcher prepends X:\PowerShell7 to PATH and prefers
             # pwsh.exe, falling back to Windows PowerShell if pwsh is somehow missing.
             if ($PS7) {
                 $startDeployContent = @"
 @echo off
+title NDT Deploy
+if exist X:\Deploy\NDTF8.exe start "" X:\Deploy\NDTF8.exe
 wpeinit
 wpeutil WaitForNetwork
 set "PATH=X:\PowerShell7;%PATH%"
 $rootCertImportLine
+echo Press F8 for a command prompt - WinPE waits for it to be closed before it restarts.
 if exist X:\PowerShell7\pwsh.exe (
-    start "NDT Deploy" X:\PowerShell7\pwsh.exe -NoLogo -ExecutionPolicy Bypass -File X:\Deploy\install.ps1
+    X:\PowerShell7\pwsh.exe -NoLogo -ExecutionPolicy Bypass -File X:\Deploy\install.ps1
 ) else (
-    start "NDT Deploy" powershell.exe -NoLogo -ExecutionPolicy Bypass -File X:\Deploy\install.ps1
+    powershell.exe -NoLogo -ExecutionPolicy Bypass -File X:\Deploy\install.ps1
 )
 echo.
-echo *** NDT debug shell - deployment is running in the other window ***
-echo pwsh is on PATH (PowerShell 7). Type EXIT to close this window.
+echo *** NDT debug shell - the deployment script has ended ***
+echo pwsh is on PATH (PowerShell 7). F8 opens more prompts. Typing EXIT here restarts WinPE.
 cmd.exe /k
 "@
             } else {
                 $startDeployContent = @"
 @echo off
+title NDT Deploy
+if exist X:\Deploy\NDTF8.exe start "" X:\Deploy\NDTF8.exe
 wpeinit
 wpeutil WaitForNetwork
 $rootCertImportLine
-start "NDT Deploy" powershell.exe -NoLogo -ExecutionPolicy Bypass -File X:\Deploy\install.ps1
+echo Press F8 for a command prompt - WinPE waits for it to be closed before it restarts.
+powershell.exe -NoLogo -ExecutionPolicy Bypass -File X:\Deploy\install.ps1
 echo.
-echo *** NDT debug shell - deployment is running in the other window ***
-echo Type EXIT to close this window (deployment will continue unaffected)
+echo *** NDT debug shell - the deployment script has ended ***
+echo F8 opens more prompts. Typing EXIT here restarts WinPE.
 cmd.exe /k
 "@
             }
@@ -2030,6 +2067,9 @@ cmd.exe /k
     } finally {
         if ($ps7TempZip -and (Test-Path $ps7TempZip)) {
             Remove-Item -Path $ps7TempZip -Force -ErrorAction SilentlyContinue
+        }
+        if ($f8Exe -and (Test-Path $f8Exe)) {
+            Remove-Item -Path $f8Exe -Force -ErrorAction SilentlyContinue
         }
     }
 }

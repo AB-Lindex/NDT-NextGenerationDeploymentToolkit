@@ -60,7 +60,7 @@ while (-not $mapped) {
     Write-Host ""
     $choice = Read-Host "Press R to retry, or X to exit to debug shell"
     if ($choice -match '^[Xx]') {
-        Write-Host "Exiting. Type 'exit' in this window when done." -ForegroundColor Yellow
+        Write-Host "Exiting to the debug shell. F8 opens more prompts; typing EXIT there restarts WinPE." -ForegroundColor Yellow
         exit 1
     }
     # Clean up any partial mapping before retrying

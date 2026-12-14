@@ -21,6 +21,7 @@ https://www.youtube.com/watch?v=8z-uKonbEoE
 - **NDT Monitor**: IIS dashboard with live progress per machine (the MDT monitoring replacement).
 - **Safety guards**: `Install:NO` per machine, full pre-flight validation before the disk is touched, and a `Test-NDTDeployment` dry run.
 - **Finish actions** (desktop, prompt, reboot, shutdown, logoff) just like MDT's `FinishAction`.
+- **F8 command prompt in WinPE**, like MDT and ConfigMgr: press F8 for a troubleshooting prompt; WinPE does not restart until it is closed.
 - **PowerShell module** (`NDT`, published to the PowerShell Gallery) to install, upgrade and administer the share.
 
 ---
@@ -95,6 +96,8 @@ The machine boots WinPE (via PXE/WDS, a boot ISO, or `Start-Refresh.ps1`) and lo
 9. Creates the deployment folder `C:\Windows\Temp\DeploymentLogs` on the target (a stale one from a captured image is deleted first; only SYSTEM and Administrators get access) and copies `install2026.ps1` and a `settings.json` (deploy share credentials, local admin password, monitor URL, finish action, start time) into it. NDT writes nothing to `C:\temp`.
 10. Generates `unattend.xml` from the template, replacing placeholders with values from the machine's block (`CustomSettings.json` or `Control/Projects`). An OS can point at its own template via `Unattend` in `OS.json`.
 11. Applies `unattend.xml` to the offline image, runs BCDBoot and reboots.
+
+Press **F8** at any time in WinPE (also while it waits for the network) to open a command prompt, as in MDT and ConfigMgr. Each press opens another prompt. Before WinPE restarts or shuts down (end of Phase 1, `Install:NO`, the disk wipe of a reference session) it waits until every F8 prompt is closed, and the NDT Monitor shows that it is waiting. The deployment itself runs in the main window; if it ends without restarting (an error, or `X` at the share-mapping retry prompt) that window becomes a debug shell, and typing `EXIT` there restarts WinPE.
 
 Throughout Phase 1 progress is reported to the [NDT Monitor](#ndt-monitor) (best-effort, never blocks deployment). The log is written to `X:\install.log` and copied into the deployment folder as `install.log` once the image is applied (a failure before that leaves no log on the disk). The folder path is defined once, in `install.ps1`.
 
@@ -232,6 +235,8 @@ Both are built from the same staging tree; only the El Torito boot sector differ
 Set-VMDvdDrive -VMName '<vmname>' -Path 'C:\Deploy2026\Boot\boot2026-uefi.iso'   # Gen 2
 ```
 
+The F8 listener (`X:\Deploy\NDTF8.exe`) is compiled during the build from `Scripts\unattend2026\WindowsPE\NDTF8.cs` with the .NET Framework 4 `csc.exe` that ships with Windows, so no extra tools are needed. A boot image built before this feature has no F8 prompt; rebuild it with `New-NDTPEImage`.
+
 `New-NDTPEImage -PS7` builds a separate, **experimental** image with PowerShell 7 inside WinPE (`boot2026-ps7.*`); it never overwrites the production image and is unsupported by Microsoft. The production image is PowerShell 5.1 only, so shared PE scripts must stay 5.1-compatible.
 
 ---
@@ -274,7 +279,8 @@ Deploy2026/
 │       ├── Import-NDTModule.ps1  # Dot-sourced by the deploy scripts: imports the NDT module from the share (install\NDT)
 │       ├── Copy-Install.ps1      # Copies install2026.ps1 and creates settings.json in the deployment folder
 │       ├── Start-Refresh.ps1     # Run from inside Windows: stages WinPE, one-shot BCD entry, reboots to re-image in place
-│       └── WindowsPE/            # Files baked into the boot image (Unattend.xml, Deploy\install.ps1 launcher)
+│       ├── Wait-F8Shell.ps1      # Holds a WinPE restart/shutdown until every F8 command prompt is closed
+│       └── WindowsPE/            # Files baked into the boot image (Unattend.xml, Deploy\install.ps1 launcher, NDTF8.cs F8 listener source)
 ├── Scripts/MDT Scripts/          # Legacy MDT scripts, kept for reference only
 └── install/
     ├── NDT/                      # The PowerShell module (published to the PowerShell Gallery; also imported by the deploy scripts from the share)
@@ -508,7 +514,7 @@ See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 
 - **Share content**: `Update-NDT` downloads the repository and copies the code over the share. It **preserves** `Control\*.json` and `Control\Projects\` (new control files are added, existing ones untouched), the stamped credentials, WIMs, certificates, `Applications2026\`, `Reference\` and `Logs\`. Other folders, including `Applications\`, are overwritten with the repo version (see [Repo installers and your own installers](#repo-installers-and-your-own-installers)); files removed from the repo are not deleted from the share. It does not re-create the SMB share or change permissions. If the share is already on the latest repo commit (recorded in `version.json`), it does nothing; use `-Force` to re-apply anyway. A timestamped backup of `Control\` and `install\` is taken first (`-NoBackup` skips it). Before anything is copied, the new module is import-tested under Windows PowerShell 5.1 and PowerShell 7; if it fails, nothing on the share is changed. `install\NDT` is replaced through a temporary folder. After `Install-NDT`/`Update-NDT` the repo-only files (`.github`, `.vscode`, `.gitignore`, `README.md`) and `install\Publish-NDT.ps1` are removed from the live share; `install\NDT` stays because the deploy scripts import it.
 - **The module itself**: update an AllUsers install with `Install-Module NDT -Force -Scope AllUsers`, and do this **before** running `Update-NDT` (an older module's `Update-NDT` still removes `install\NDT` from the share, which stops the deploy scripts). Do **not** use `Update-Module` on PowerShellGet 2.x; it installs to CurrentUser and the newer copy then shadows the AllUsers one.
-- **Boot image**: rebuild with `New-NDTPEImage` after changing `install.ps1`, drivers or the WinPE launcher, since those are baked into the WIM.
+- **Boot image**: rebuild with `New-NDTPEImage` after changing `install.ps1`, drivers, the WinPE launcher or the F8 listener (`WindowsPE\NDTF8.cs`), since those are baked into the WIM.
 
 ---
 
@@ -542,7 +548,7 @@ See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 - Reference image creation - Done for servers
 - Build script to set up the NDT server - Done
 - Create Pause step, just like MDT - Done
-- Create an F8 similar solution in PE - Done(ish)
+- Create an F8 similar solution in PE - Done
 - Core, gui and alse Windows 11 - Done
 - Simple update of NDT deployment share - Done
 - inject drivers into PE and OS - Done
