@@ -136,7 +136,7 @@ Other `New-NDTPEImage` inputs:
 
 - **Drivers**: everything under `Drivers\PE` (or `-DriverPath`) is injected with `DISM /Add-Driver /Recurse /ForceUnsigned`, so WinPE can see NICs and storage it lacks (e.g. VMware `vmxnet3`/`pvscsi`). Drivers for the deployed OS live in `Drivers\OS\<Platform>` and are injected by `install.ps1`, not by this command.
 - **Internal HTTPS**: `-RootCACertName <subject>` exports that root certificate from this host and imports it into WinPE at boot, so the NDT Monitor can use an internal-CA HTTPS endpoint.
-- **`-PS7`**: experimental image with PowerShell 7 inside WinPE, written to separate `boot2026-ps7.*` files so the production image is never overwritten. Unsupported by Microsoft.
+- **`-PS7`**: experimental image with PowerShell 7 inside WinPE, written to separate `boot2026-ps7.*` files so the production image is never overwritten. Unsupported by Microsoft. It needs more memory: WinPE has no page file, and with Hyper-V Dynamic Memory the RAM taken back from an idle WinPE is not returned fast enough for a sudden spike. With a Minimum RAM of about 1.4 GB, a second `pwsh` started from F8 during the image apply ran WinPE out of memory (DISM error 1450). Set the VM's Minimum RAM to at least 2048 MB for the PS7 image (about 2560 MB if you start `pwsh` from F8 during the apply), or use `cmd` in F8 then.
 
 ### F8 command prompt
 

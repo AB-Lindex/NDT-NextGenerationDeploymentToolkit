@@ -237,7 +237,7 @@ Set-VMDvdDrive -VMName '<vmname>' -Path 'C:\Deploy2026\Boot\boot2026-uefi.iso'  
 
 The F8 listener (`X:\Deploy\NDTF8.exe`) is compiled during the build from `Scripts\unattend2026\WindowsPE\NDTF8.cs` with the .NET Framework 4 `csc.exe` that ships with Windows, so no extra tools are needed. A boot image built before this feature has no F8 prompt; rebuild it with `New-NDTPEImage`.
 
-`New-NDTPEImage -PS7` builds a separate, **experimental** image with PowerShell 7 inside WinPE (`boot2026-ps7.*`); it never overwrites the production image and is unsupported by Microsoft. The production image is PowerShell 5.1 only, so shared PE scripts must stay 5.1-compatible.
+`New-NDTPEImage -PS7` builds a separate, **experimental** image with PowerShell 7 inside WinPE (`boot2026-ps7.*`); it never overwrites the production image and is unsupported by Microsoft. The production image is PowerShell 5.1 only, so shared PE scripts must stay 5.1-compatible. The PS7 image needs more memory. WinPE has no page file, so a sudden memory spike fails at once; with Hyper-V Dynamic Memory, RAM that Hyper-V has taken back from an idle WinPE is not returned fast enough. With a Minimum RAM of about 1.4 GB, starting a second `pwsh` from an F8 prompt while DISM applies the image ran WinPE out of memory (pwsh `OutOfMemoryException`, DISM error 1450). Set the VM's Minimum RAM to at least 2048 MB for the PS7 image (about 2560 MB if you start `pwsh` from F8 during the apply), or use `cmd` in F8 during the apply.
 
 ---
 

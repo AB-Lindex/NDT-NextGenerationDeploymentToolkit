@@ -1819,16 +1819,17 @@ To skip WDS and build the WIM only:
             # retry prompt) this window drops to a debug shell; EXIT there ends
             # winpeshl, which restarts WinPE.
             #
-            # With -PS7 the launcher prepends X:\PowerShell7 to PATH and prefers
+            # With -PS7 the launcher prepends X:\PowerShell7 to PATH (before NDTF8.exe starts, so
+            # F8 prompts inherit it) and prefers
             # pwsh.exe, falling back to Windows PowerShell if pwsh is somehow missing.
             if ($PS7) {
                 $startDeployContent = @"
 @echo off
 title NDT Deploy
+set "PATH=X:\PowerShell7;%PATH%"
 if exist X:\Deploy\NDTF8.exe start "" X:\Deploy\NDTF8.exe
 wpeinit
 wpeutil WaitForNetwork
-set "PATH=X:\PowerShell7;%PATH%"
 $rootCertImportLine
 echo Press F8 for a command prompt - WinPE waits for it to be closed before it restarts.
 if exist X:\PowerShell7\pwsh.exe (
