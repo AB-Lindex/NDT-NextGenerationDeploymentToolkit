@@ -432,10 +432,10 @@ foreach ($deploymentGroupName in $deploymentGroupRefs) {
         # end-of-deployment cleanup.  install2026.ps1 calls this script via pwsh.exe -File
         # so exit here terminates the child pwsh.exe process; $LASTEXITCODE in the
         # parent powershell.exe is set to 3010.
-        Write-Log 'Shutdown initiated - system will restart in 10 seconds' -ForegroundColor Red
+        Write-Log 'Shutdown initiated - system will restart in 10 seconds' -ForegroundColor Yellow
         shutdown.exe /r /t 10 /c "Deployment step requires restart"
         Send-NDTProgress -Status 'Rebooting' -Description $description -Group $deploymentGroupName -StepId $uniqueStepId -Completed $completedSteps.Count -Total $totalStepCount
-        Write-Log 'Exiting with code 3010 (reboot pending)' -ForegroundColor Red
+        Write-Log 'Exiting with code 3010 (reboot pending)' -ForegroundColor Yellow
         exit 3010
     }
     

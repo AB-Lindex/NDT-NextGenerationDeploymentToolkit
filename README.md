@@ -532,6 +532,7 @@ See [install/NDT/README.md](install/NDT/README.md) for the module's own page.
 
 - `.ps1`/`.psm1` files must be **plain ASCII** (no em/en dashes, curly quotes or arrows, even in comments): Windows PowerShell 5.1 reads BOM-less files as Windows-1252 and fails to parse them.
 - Scripts that run in WinPE, `install2026.ps1` or both must stay **PowerShell 5.1-compatible**.
+- **Red console output is only for errors** (`Write-Log -Level ERROR`). Reboots, pauses and other normal-but-notable events are Yellow; success is Green.
 - Paths inside the JSON files use backslashes rooted at the share root; MAC addresses are colon-separated and uppercase.
 - `install-steps.json` in the deployment folder tracks step progress; never delete it during a deployment (a rerun relies on it).
 

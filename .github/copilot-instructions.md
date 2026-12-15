@@ -255,6 +255,7 @@ Also exported by the module (see `ndt.psd1`):
 - **Keep the READMEs current.** When a change affects behaviour, parameters, commands, control-file keys, folder layout, or the deployment flow, update both `README.md` (repo root) and `install/NDT/README.md` (module page, published to PSGallery) in the same change. The module README is plain ASCII. Do not put internal hostnames or IPs in either README (public repo).
 
 - **Always use standard ASCII characters in `.ps1`/`.psm1` files** — never em dashes (—), en dashes (–), curly quotes, arrows, or any codepoint > 0x7F, even in comments or string literals. Windows PowerShell 5.1 reads no-BOM files as Windows-1252 and mangles multibyte UTF-8 into parser errors. Use plain substitutes: em/en dash → `-` or ` - `, arrows → `->`.
+- **Red console output is reserved for errors.** Use `Write-Log ... -Level ERROR` (which prints red) only for real errors; reboots, pauses and other notable-but-normal events use Yellow, success uses Green. Never pass `-ForegroundColor Red` for non-error text.
 - All paths inside JSON files use **backslash**, rooted at the deploy share root (e.g. `\Applications\App2026\install01.ps1`).
 - MAC addresses in `CustomSettings.json` and `Control\Projects` files are **colon-separated, uppercase** (lookup is case-insensitive).
 - Named sections (locale, network, AD join, deploy credentials) live in `Sections.json`. `CustomSettings.json` and `Control\Projects\*.json` contain MAC address blocks only.
