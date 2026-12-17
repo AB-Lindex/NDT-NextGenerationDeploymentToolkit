@@ -5,7 +5,7 @@ It covers three things:
 
 1. [Install the NDT share](#2-install-ndt-without-the-monitor-and-iis) without the monitor and IIS
 2. [Install the NDT Monitor](#3-install-the-ndt-monitor) (IIS, HTTPS certificate)
-3. [Build the WinPE boot image](#4-build-the-winpe-boot-image) with WDS (WIM registered) or without WDS (ISO only)
+3. [Build the WinPE boot image](#4-build-the-winpe-boot-image) with WDS on this server (WIM registered), with WDS on another server, or without WDS (ISO only)
 
 All commands run in an **elevated** PowerShell 7 prompt (Run as administrator).
 For the full command reference see [install/NDT/README.md](install/NDT/README.md).
@@ -18,7 +18,7 @@ For the full command reference see [install/NDT/README.md](install/NDT/README.md
 | `Install-NDT` | A deploy account that clients use to map the share (e.g. `CORP\Deploy2026`) |
 | `Install-NDTMonitor` | A **certificate** for this server's FQDN: a PFX, or one already in `LocalMachine\My` (internal CA is fine). Or let NDT create a **self-signed** one with `-SelfSigned` |
 | `New-NDTPEImage` | Windows ADK + WinPE Add-on, stable `10.1.26100.x` (the `10.1.28000.x` preview kit does not work for x64). `-IncludeADK` on `Install-NDT` or `New-NDTPEImage` installs both for you |
-| WDS boot image only | The WDS role, installed and initialised. `-IncludeWDS` on `Install-NDT` or `New-NDTPEImage` does it for you |
+| WDS boot image only | The WDS role on this server, installed and initialised (`-IncludeWDS` does it for you). Not needed for ISO-only, or when WDS runs on another server ([4.4](#44-wds-on-another-server)) |
 
 Install the NDT module from PSGallery:
 
@@ -33,6 +33,16 @@ for IIS and relaunches itself under `powershell.exe` automatically - you do not 
 ## 2. Install NDT without the monitor and IIS
 
 `-SkipMonitor` skips IIS and the NDT Monitor completely.
+
+> [!WARNING]
+> `Install-NDT` is for a **new** share only. Running it again on an existing share overwrites
+> `Control\*.json` (`CustomSettings.json`, `Sections.json`, `DeploymentGroups.json`, ...) with the
+> repository's sample files and stamps the `Deploy` section again - your machines and settings are
+> lost. On an existing share use:
+>
+> - `Update-NDT` to refresh the code (never overwrites existing `Control` files)
+> - `Install-NDTMonitor` to add or repair the monitor
+> - `New-NDTPEImage -IncludeADK` / `-IncludeWDS` to add the ADK or WDS
 
 ```powershell
 Install-NDT -DeployUsername 'CORP\Deploy2026' -SkipMonitor
@@ -91,8 +101,9 @@ It installs the IIS roles and ASP.NET 4.x, creates the application pool and the 
 site (default port 443, default site removed), binds the certificate, grants the app pool write
 access to `Logs\progress` and opens the firewall port. It is safe to re-run.
 
-Alternatively, install it together with the share in one step. `Install-NDT` accepts the same
-`-CertificatePath`, `-Thumbprint`, `-CertificatePassword`, `-SelfSigned` and `-MonitorPort` parameters.
+Alternatively, on a **new** share, install it together with the share in one step. `Install-NDT`
+accepts the same `-CertificatePath`, `-Thumbprint`, `-CertificatePassword`, `-SelfSigned` and
+`-MonitorPort` parameters.
 
 With a PFX file:
 
@@ -181,68 +192,90 @@ browser, open the dashboard by a name on the certificate from a client that trus
 
 ## 4. Build the WinPE boot image
 
-`New-NDTPEImage` needs the Windows ADK and the WinPE Add-on (both, stable `10.1.26100.x`).
-Let NDT install them with `-IncludeADK`, either during `Install-NDT` or on the first build.
+`New-NDTPEImage` always builds a fresh `Boot\boot2026.wim` and two boot ISOs from the Windows ADK,
+and reads the deploy credentials from the `Deploy` section stamped by `Install-NDT`. The boot
+image contains the deploy share path and credentials, so keep `Boot\` protected.
 
-Together with the share:
+First decide how machines will boot:
+
+| You want | WDS needed on this server | Build command |
+|---|---|---|
+| PXE (network boot through WDS on this server) **and** the ISOs | yes | `New-NDTPEImage` |
+| PXE through a WDS server you **already have on another machine** | no | `New-NDTPEImage -SkipWDS`, then [register the WIM there](#44-wds-on-another-server) |
+| Only the ISOs (VMs, USB) | no | `New-NDTPEImage -SkipWDS` |
+
+### 4.1 Prerequisites
+
+There are two prerequisites. Each has its own switch, and the two switches are independent:
+use either one, both, or none. A switch does nothing when its prerequisite is already installed,
+so it is harmless to keep it on later builds.
+
+| Prerequisite | Needed for | Let NDT install it |
+|---|---|---|
+| Windows ADK + WinPE Add-on (stable `10.1.26100.x`) | every build | `-IncludeADK` |
+| WDS, installed and initialised **on this server** | PXE through this server only (not with `-SkipWDS`) | `-IncludeWDS` |
+
+A missing WDS on this server is not a problem if you use WDS on another machine, or no PXE at all:
+build with `-SkipWDS` and this server never needs WDS.
+
+First build with PXE, installing both prerequisites:
 
 ```powershell
-Install-NDT -DeployUsername 'CORP\Deploy2026' -IncludeADK
+New-NDTPEImage -IncludeADK -IncludeWDS
 ```
 
-Or right before the build:
+First build with ISOs only, installing just the ADK:
 
 ```powershell
-New-NDTPEImage -IncludeADK
+New-NDTPEImage -IncludeADK -SkipWDS
 ```
 
-`-IncludeADK` runs `Applications\ADK\install.ps1` from the share: it downloads the current
-Microsoft installers (internet access needed), checks their Microsoft signature and the
+On a **new** share you can install them together with the share instead (new share only, see the
+warning in [section 2](#2-install-ndt-without-the-monitor-and-iis)); the build then needs no switch:
+
+```powershell
+Install-NDT -DeployUsername 'CORP\Deploy2026' -IncludeADK -IncludeWDS
+```
+
+**What `-IncludeADK` does:** runs `Applications\ADK\install.ps1` from the share. It downloads the
+current Microsoft installers (internet access needed), checks their Microsoft signature and the
 `10.1.26100.*` version, installs Deployment Tools + WinPE, applies an ADK servicing patch staged in
-that folder as `Windows_ADK_*Update*.zip`, and verifies `copype.cmd`. It is skipped when the ADK
-and WinPE are already installed. Installer logs go to `C:\temp\ADK-logs`. A failure is a warning
-in `Install-NDT` (the share is still usable); `New-NDTPEImage` then stops because the ADK is missing.
+that folder as `Windows_ADK_*Update*.zip`, and verifies `copype.cmd`. Installer logs go to
+`C:\temp\ADK-logs`.
 
-To install it yourself instead:
-<https://learn.microsoft.com/windows-hardware/get-started/adk-install>
+**What `-IncludeWDS` does:** runs `Applications\WDS\install.ps1` from the share. It installs the
+WDS role, initialises it standalone with `C:\RemoteInstall`, answers all clients without a PXE
+prompt, sets the DHCP coexistence options when the DHCP Server role runs on the same server
+(`UseDHCPPorts:No`, `DHCPOption60:Yes`), and uses a 1024-byte TFTP block size without the variable
+window (reliable on Hyper-V). If DHCP runs on another server, point PXE clients at WDS there (DHCP
+options or an IP helper). If WDS is already initialised the script is not run at all, so a WDS you
+set up yourself keeps its own settings.
 
-`New-NDTPEImage` always builds a fresh `Boot\boot2026.wim` from the ADK and reads the deploy
-credentials from the `Deploy` section stamped by `Install-NDT`. The boot image contains the
-deploy share path and credentials, so keep `Boot\` protected.
+**If a prerequisite is missing,** `New-NDTPEImage` stops **before building anything** and tells you
+which switch to add:
 
-### With WDS (WIM registered in WDS, plus ISOs)
+| Situation | Result |
+|---|---|
+| ADK missing, no `-IncludeADK` | Stops: `copype.cmd not found`. Add `-IncludeADK` |
+| `-IncludeADK` fails | Warning, then stops as above |
+| WDS missing or not initialised, neither `-IncludeWDS` nor `-SkipWDS` | Stops: add `-IncludeWDS` (PXE from this server) or `-SkipWDS` (ISO only, or WDS on another server) |
+| `-IncludeWDS` fails | Warning, then stops as above |
+| `-SkipWDS` | WDS is not checked, installed or touched |
 
-WDS must be installed and initialised once. Let NDT do it with `-IncludeWDS`, either during
-`Install-NDT` or on the first build.
+In `Install-NDT` a failed `-IncludeADK` or `-IncludeWDS` is only a warning (the share is still
+usable); the next `New-NDTPEImage` stops as described above until the prerequisite is in place.
 
-Together with the share:
-
-```powershell
-Install-NDT -DeployUsername 'CORP\Deploy2026' -IncludeWDS
-```
-
-Or on the first build (this also builds and registers the image):
-
-```powershell
-New-NDTPEImage -IncludeWDS
-```
-
-`-IncludeWDS` runs `Applications\WDS\install.ps1` from the share and is skipped when WDS is already
-initialised. The script installs the WDS role, initialises it standalone with `C:\RemoteInstall`,
-answers all clients without a PXE prompt, sets the DHCP coexistence options when the DHCP Server
-role runs on the same server (`UseDHCPPorts:No`, `DHCPOption60:Yes`), and uses a 1024-byte TFTP
-block size without the variable window (reliable on Hyper-V). A failure is a warning: the build
-continues, and only the WDS registration fails. If DHCP runs on another server, point PXE clients
-at WDS there (DHCP options or an IP helper).
-
-To set it up by hand instead:
+To install them yourself instead: ADK and WinPE Add-on from
+<https://learn.microsoft.com/windows-hardware/get-started/adk-install>, and WDS with:
 
 ```powershell
 Install-WindowsFeature WDS -IncludeManagementTools
 wdsutil /Initialize-Server /RemInst:"C:\RemoteInstall"
 ```
 
-Then build. This is also the command for every later rebuild; no switch is needed once WDS is set up:
+### 4.2 Build with WDS (PXE plus ISOs)
+
+Once the prerequisites are in place, this is the command for every build and rebuild:
 
 ```powershell
 New-NDTPEImage
@@ -255,13 +288,13 @@ Result in `C:\Deploy2026\Boot\`:
 - `boot2026.iso` - hybrid BIOS/UEFI (Gen 1 VMs, reference-image capture, "press any key" prompt)
 - `boot2026-uefi.iso` - UEFI only, boots unattended (Gen 2 VMs)
 
-To refresh only the WDS registration of an existing WIM (no rebuild, no ISOs):
+To refresh only the WDS registration of an existing WIM (no rebuild, no ISOs, no ADK needed):
 
 ```powershell
 New-NDTPEImage -RegisterOnly
 ```
 
-### Without WDS (ISO only)
+### 4.3 Build without WDS (ISO only)
 
 ```powershell
 New-NDTPEImage -SkipWDS
@@ -271,12 +304,51 @@ The same WIM and both ISOs are built, but WDS is neither checked nor touched. `b
 `Boot\` because the ISOs are made from it; it is just not registered anywhere. Boot machines from
 the ISO (attach it to the VM or write it to USB).
 
+### 4.4 WDS on another server
+
+If you already run WDS on another machine, this server does not need WDS. Build with `-SkipWDS`
+(as in 4.3) and register `Boot\boot2026.wim` on that WDS server yourself. `New-NDTPEImage` only
+registers images in a WDS on the server it runs on.
+
+On the WDS server, in an elevated prompt, copy the WIM from the share to a local folder first
+(replace `<ndt-server>` with this server's name):
+
+```powershell
+New-Item -ItemType Directory C:\Temp -Force | Out-Null
+Copy-Item '\\<ndt-server>\Deploy2026\Boot\boot2026.wim' C:\Temp\
+```
+
+Then register it and make it the default boot image for BIOS and UEFI clients:
+
+```powershell
+wdsutil /Add-Image /ImageFile:"C:\Temp\boot2026.wim" /ImageType:Boot /Name:"NDT PE Boot 2026"
+wdsutil /Set-Server /BootImage:Boot\x64\Images\boot2026.wim /Architecture:x64
+wdsutil /Set-Server /BootImage:Boot\x64\Images\boot2026.wim /Architecture:x64uefi
+```
+
+WDS keeps its own copy of the image, and the WIM contains the deploy credentials, so delete the
+local copy afterwards:
+
+```powershell
+Remove-Item C:\Temp\boot2026.wim
+```
+
+After every rebuild, remove the old image first, then repeat the copy, register and delete steps:
+
+```powershell
+wdsutil /Remove-Image /Image:"NDT PE Boot 2026" /ImageType:Boot /Architecture:x64
+```
+
+Without the x64uefi default, UEFI clients fail with `0xc0000001`. PXE clients must reach that WDS
+server (DHCP options or an IP helper), and WinPE must reach the deploy share on this server.
+
 ### Useful options
 
 | Parameter | Purpose |
 |---|---|
-| `-IncludeADK` | Install the Windows ADK + WinPE Add-on first when they are missing |
-| `-IncludeWDS` | Install and initialise WDS first when it is not initialised (ignored with `-SkipWDS`) |
+| `-IncludeADK` | Install the Windows ADK + WinPE Add-on first when they are missing (can be combined with `-IncludeWDS`) |
+| `-IncludeWDS` | Install and initialise WDS on this server first when it is not initialised (ignored with `-SkipWDS`) |
+| `-SkipWDS` | Do not check or use WDS on this server (ISO only, or WDS on another server) |
 | `-DriverPath <folder[]>` | Inject extra NIC / storage drivers into the image (default `Drivers\PE`) |
 | `-RootCACertName <subject>` | Export that root CA from this server and trust it inside WinPE, for scripts that validate TLS themselves (e.g. `Invoke-NDTSql` with `Encrypt`). Not needed for monitor progress reporting |
 | `-DeploySection <name>` | Read share credentials from another section of `Sections.json` (default `Deploy`) |

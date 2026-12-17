@@ -1536,7 +1536,8 @@ function New-NDTPEImage {
         Default: C:\WinPE_ISO_Staging
 
     .PARAMETER SkipWDS
-        Skip the WDS boot-image update step (Step 7).
+        Skip the WDS boot-image update step (Step 7). Without -SkipWDS, WDS must be installed
+        and initialised (or use -IncludeWDS); otherwise the command stops before building.
 
     .PARAMETER SkipISO
         Skip ISO creation (Step 8). Useful when only a WDS-served WIM is needed.
@@ -1586,7 +1587,8 @@ function New-NDTPEImage {
 
     .PARAMETER IncludeWDS
         Before building, install and initialise WDS with <LocalPath>\Applications\WDS\install.ps1
-        when it is not initialised yet. Ignored (with a warning) together with -SkipWDS.
+        when it is not initialised yet. If that fails, the command stops before building.
+        Ignored (with a warning) together with -SkipWDS. Can be combined with -IncludeADK.
 
     .EXAMPLE
         New-NDTPEImage
@@ -1668,6 +1670,8 @@ function New-NDTPEImage {
     }
 
     # -- Pre-flight: verify WDS is configured (skip if -SkipWDS) ----------------
+    # Without a working WDS, Step 7 cannot register the image and the run would fail after the
+    # WIM is built, before the ISOs. Stop here instead, before anything is built.
     if ($IncludeWDS -and $SkipWDS) {
         Write-Warning '-IncludeWDS is ignored together with -SkipWDS.'
     }
@@ -1675,22 +1679,20 @@ function New-NDTPEImage {
         if ($IncludeWDS) { $null = Install-NDTWdsFromShare -LocalPath $LocalPath }
 
         if (-not (Test-NDTWdsReady)) {
-            Write-Warning @'
-WDS (Windows Deployment Services) is not configured on this server.
-The build will complete, but the WDS boot-image update (Step 7) will fail.
+            $wdsCause = if ($IncludeWDS) { 'WDS setup with -IncludeWDS did not succeed (see the warning above)' } else { 'WDS (Windows Deployment Services) is not installed or not initialised on this server' }
+            $wdsMessage = @"
+$wdsCause, so the boot image cannot be registered in WDS. Nothing was built.
 
-To configure WDS before running this command, either let NDT do it:
-    New-NDTPEImage -IncludeWDS
-or do it by hand:
-  1. Install the WDS role if not already present:
-       Install-WindowsFeature WDS -IncludeManagementTools
-  2. Configure it (replace paths/options as needed):
-       wdsutil /Initialize-Server /RemInst:"C:\RemoteInstall"
-  3. Then re-run: New-NDTPEImage
+Choose one and re-run:
+    New-NDTPEImage -IncludeWDS    # let NDT install and initialise WDS, then build
+    New-NDTPEImage -SkipWDS       # build the WIM and both ISOs only (ISO boot, or WDS on another server)
 
-To skip WDS and build the WIM only:
-    New-NDTPEImage -SkipWDS
-'@
+Or set up WDS by hand first:
+    Install-WindowsFeature WDS -IncludeManagementTools
+    wdsutil /Initialize-Server /RemInst:"C:\RemoteInstall"
+"@
+            # -WhatIf previews the rest of the run instead of stopping.
+            if ($WhatIfPreference) { Write-Warning $wdsMessage } else { throw $wdsMessage }
         }
     }
 

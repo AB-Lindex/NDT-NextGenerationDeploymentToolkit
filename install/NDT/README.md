@@ -9,7 +9,7 @@ boot; the deploy share is a standard Windows SMB share.
 
 - Windows PowerShell 5.1 or PowerShell 7+ (PowerShell 7 recommended for importing; commands that need IIS or WDS relaunch under `powershell.exe` automatically)
 - Administrator rights (share creation, IIS, WDS, and WinPE build all require it)
-- Windows Server with Desktop Experience if you use WDS (Server Core has no WDS image store). `-IncludeWDS` on `Install-NDT` or `New-NDTPEImage` installs and initialises WDS from the share's `Applications\WDS\install.ps1` (skipped when already initialised)
+- Windows Server with Desktop Experience if you use WDS on the NDT server (Server Core has no WDS image store). `-IncludeWDS` on `Install-NDT` or `New-NDTPEImage` installs and initialises WDS from the share's `Applications\WDS\install.ps1` (skipped when already initialised). Without a ready WDS, `New-NDTPEImage` stops before building unless `-SkipWDS` is given; use `-SkipWDS` for ISO-only, or when WDS runs on another server (register `Boot\boot2026.wim` there yourself)
 - Windows ADK + WinPE Add-on, stable `10.1.26100.x` (only for `New-NDTPEImage`; the `10.1.28000.x` preview kit does not work for x64). `-IncludeADK` on `Install-NDT` or `New-NDTPEImage` installs both from the share's `Applications\ADK\install.ps1` (skipped when already installed)
 - Internet access to GitHub for `Install-NDT` and `Update-NDT`
 - `Microsoft.PowerShell.ConsoleGuiTools` (only for `New-NDTComputerTui`)
