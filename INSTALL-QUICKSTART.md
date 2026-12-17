@@ -63,14 +63,28 @@ Get-Content C:\Deploy2026\version.json
 
 ## 3. Install the NDT Monitor
 
-The monitor is an IIS web service that shows live deployment progress. It is **HTTPS only**:
-a certificate is mandatory and there is no HTTP fallback. If no certificate can be resolved, the
-command aborts, unless you add `-SelfSigned` (see [Certificate handling](#certificate-handling)).
+The monitor is an IIS web service that shows live deployment progress. It is **HTTPS only** (no
+HTTP fallback), so it needs a certificate for this server. Any of these works:
 
-Run it after `Install-NDT` (or later, on a share installed with `-SkipMonitor`):
+- a certificate from your internal CA (PFX file, or already in `LocalMachine\My`)
+- a **self-signed** certificate - add `-SelfSigned` and NDT creates one for you
+
+Deploying machines report progress with either kind (they do not validate the certificate); a
+self-signed certificate only makes browsers warn. Without a certificate and without `-SelfSigned`,
+the command stops with an error. Details in [Certificate handling](#certificate-handling).
+
+Run it after `Install-NDT` (or later, on a share installed with `-SkipMonitor`).
+
+With a certificate it can find for this server (see [Certificate handling](#certificate-handling)):
 
 ```powershell
 Install-NDTMonitor
+```
+
+Or create a self-signed certificate when none is found:
+
+```powershell
+Install-NDTMonitor -SelfSigned
 ```
 
 It installs the IIS roles and ASP.NET 4.x, creates the application pool and the `NDTMonitor`
@@ -78,10 +92,18 @@ site (default port 443, default site removed), binds the certificate, grants the
 access to `Logs\progress` and opens the firewall port. It is safe to re-run.
 
 Alternatively, install it together with the share in one step. `Install-NDT` accepts the same
-`-CertificatePath`, `-Thumbprint`, `-CertificatePassword` and `-MonitorPort` parameters:
+`-CertificatePath`, `-Thumbprint`, `-CertificatePassword`, `-SelfSigned` and `-MonitorPort` parameters.
+
+With a PFX file:
 
 ```powershell
 Install-NDT -DeployUsername 'CORP\Deploy2026' -CertificatePath 'D:\certs\ndt01.corp.dev.pfx'
+```
+
+Or with a self-signed certificate:
+
+```powershell
+Install-NDT -DeployUsername 'CORP\Deploy2026' -SelfSigned
 ```
 
 ### Certificate handling
@@ -108,22 +130,38 @@ PFX files are imported into `LocalMachine\My` (idempotent by thumbprint). The PF
 `-CertificatePassword` (SecureString); if you omit it, the NDT default PFX password is tried, so
 pass your own password for your own PFX.
 
-Examples for the four scenarios:
+Examples for the four scenarios - pick the one that matches yours.
+
+**A) PFX named `<fqdn>.pfx` placed in the monitor folder** (nothing else to specify):
 
 ```powershell
-# A) PFX named <fqdn>.pfx placed in the monitor folder (nothing else to specify)
 Copy-Item .\ndt01.corp.dev.pfx C:\Deploy2026\install\NDTMonitor\
 Install-NDTMonitor -CertificatePassword (Read-Host 'PFX password' -AsSecureString)
+```
 
-# B) Certificate already installed in the computer store (e.g. enrolled from the internal CA)
+**B) Certificate already installed in the computer store** (e.g. enrolled from the internal CA).
+Find its thumbprint first:
+
+```powershell
 Get-ChildItem Cert:\LocalMachine\My | Select-Object Subject, Thumbprint, NotAfter
-Install-NDTMonitor -Thumbprint 'AB12...'
+```
 
-# C) PFX anywhere on disk
+Then pass it (replace the example value):
+
+```powershell
+Install-NDTMonitor -Thumbprint 'AB12...'
+```
+
+**C) PFX anywhere on disk:**
+
+```powershell
 Install-NDTMonitor -CertificatePath 'D:\certs\ndt01.corp.dev.pfx' `
                    -CertificatePassword (Read-Host 'PFX password' -AsSecureString)
+```
 
-# D) No certificate at hand: create a self-signed one
+**D) No certificate at hand** - create a self-signed one:
+
+```powershell
 Install-NDTMonitor -SelfSigned
 ```
 
@@ -144,11 +182,18 @@ browser, open the dashboard by a name on the certificate from a client that trus
 ## 4. Build the WinPE boot image
 
 `New-NDTPEImage` needs the Windows ADK and the WinPE Add-on (both, stable `10.1.26100.x`).
-Let NDT install them with `-IncludeADK`, either during `Install-NDT` or on the first build:
+Let NDT install them with `-IncludeADK`, either during `Install-NDT` or on the first build.
+
+Together with the share:
 
 ```powershell
-Install-NDT -DeployUsername 'CORP\Deploy2026' -IncludeADK   # with the share
-New-NDTPEImage -IncludeADK                                  # or right before the build
+Install-NDT -DeployUsername 'CORP\Deploy2026' -IncludeADK
+```
+
+Or right before the build:
+
+```powershell
+New-NDTPEImage -IncludeADK
 ```
 
 `-IncludeADK` runs `Applications\ADK\install.ps1` from the share: it downloads the current
@@ -168,7 +213,15 @@ deploy share path and credentials, so keep `Boot\` protected.
 ### With WDS (WIM registered in WDS, plus ISOs)
 
 WDS must be installed and initialised once. Let NDT do it with `-IncludeWDS`, either during
-`Install-NDT` or on the build itself:
+`Install-NDT` or on the first build.
+
+Together with the share:
+
+```powershell
+Install-NDT -DeployUsername 'CORP\Deploy2026' -IncludeWDS
+```
+
+Or on the first build (this also builds and registers the image):
 
 ```powershell
 New-NDTPEImage -IncludeWDS
@@ -189,7 +242,7 @@ Install-WindowsFeature WDS -IncludeManagementTools
 wdsutil /Initialize-Server /RemInst:"C:\RemoteInstall"
 ```
 
-Then build (the following builds need no switch):
+Then build. This is also the command for every later rebuild; no switch is needed once WDS is set up:
 
 ```powershell
 New-NDTPEImage
