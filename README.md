@@ -31,8 +31,8 @@ https://www.youtube.com/watch?v=8z-uKonbEoE
 | Where | Requirement |
 |---|---|
 | NDT server | Windows Server with Desktop Experience (WDS does not fully run on Server Core), SMB share, PowerShell 5.1 or 7, internet access to GitHub for `Install-NDT` / `Update-NDT`. IIS is installed automatically for the NDT Monitor. |
-| Boot image build | Windows ADK **and** WinPE add-on, stable `10.1.26100.x` (the `10.1.28000.x` Arm64 preview kit does **not** work for x64 deployments). `Applications\ADK\install.ps1` installs a supported version. |
-| Network boot | WDS role on the NDT server, with DHCP pointing PXE clients at it (not needed when you only use boot ISOs or `Start-Refresh.ps1`). |
+| Boot image build | Windows ADK **and** WinPE add-on, stable `10.1.26100.x` (the `10.1.28000.x` Arm64 preview kit does **not** work for x64 deployments). `Applications\ADK\install.ps1` installs a supported version; `Install-NDT -IncludeADK` or `New-NDTPEImage -IncludeADK` runs it from the share (skipped when already installed). |
+| Network boot | WDS role on the NDT server, with DHCP pointing PXE clients at it (not needed when you only use boot ISOs or `Start-Refresh.ps1`). `Install-NDT -IncludeWDS` or `New-NDTPEImage -IncludeWDS` installs and initialises it with `Applications\WDS\install.ps1` (skipped when already initialised); `New-NDTPEImage` registers the boot image and makes it the default for x64 and x64uefi clients. |
 | Targets | BIOS (MBR) or UEFI (GPT); Hyper-V Gen 1/Gen 2 (Secure Boot may stay on), VMware, or physical hardware. PowerShell 5.1 is in-box; PowerShell 7 is installed by the deployment. |
 | Accounts | A dedicated deploy account with access to the share (default `Corp\Deploy2026`), stamped into the `Deploy` section by `Install-NDT`. |
 
@@ -186,7 +186,7 @@ An IIS web service that gives centralised, live deployment progress (the MDT mon
 - Reporting is **best-effort**: it retries a few times, never blocks a deployment, and is silently disabled when `MonitorUrl` is absent from the deploy section. No credentials are stored in progress data.
 - JSON only (no XML), so the service is not exposed to the XXE problem of the MDT monitor.
 - Follow a machine from a console with `Watch-NDTDeployment`; clean up with `Remove-NDTProgress`.
-- For an HTTPS monitor with an internal CA, build the boot image with `New-NDTPEImage -RootCACertName <subject>` so WinPE trusts the root certificate.
+- The monitor is HTTPS only. `Install-NDTMonitor` (and `Install-NDT`) takes `-CertificatePath`, `-Thumbprint`, or finds a certificate for the server's FQDN (a PFX in `install\NDTMonitor`, else one in `LocalMachine\My`); with `-SelfSigned` it creates a self-signed certificate (FQDN + short name, 5 years) when none is found. Deploying machines skip the certificate check when they post progress, so a self-signed or internal-CA certificate works without `New-NDTPEImage -RootCACertName`; only browsers warn.
 
 ---
 
@@ -493,10 +493,10 @@ The module also lives on the share (`install\NDT`) and is imported by WinPE, the
 
 | Command | Purpose |
 |---|---|
-| `Install-NDT` | Bootstrap a new share: download code, stamp the `Deploy` section, create the SMB share (deploy account Full, Everyone revoked, deploy account NTFS Read on the share and Modify on `Operating Systems`, `Reference` and `Logs\progress`), install the monitor. |
+| `Install-NDT` | Bootstrap a new share: download code, stamp the `Deploy` section, create the SMB share (deploy account Full, Everyone revoked, deploy account NTFS Read on the share and Modify on `Operating Systems`, `Reference` and `Logs\progress`), install the monitor, and with `-IncludeADK` / `-IncludeWDS` the Windows ADK + WinPE add-on and WDS. |
 | `Update-NDT` | In-place upgrade of code; see [Updating NDT](#updating-ndt). |
 | `Install-NDTMonitor` | Install the NDT Monitor IIS service (idempotent). |
-| `New-NDTPEImage` | Build the WinPE WIM and both ISOs, inject drivers, update the WDS boot image (`-SkipISO`, `-SkipWDS`, `-RegisterOnly`, `-DriverPath`, `-RootCACertName`, `-PS7`). |
+| `New-NDTPEImage` | Build the WinPE WIM and both ISOs, inject drivers, update the WDS boot image and make it the WDS default for x64 and x64uefi (`-IncludeADK`, `-IncludeWDS`, `-SkipISO`, `-SkipWDS`, `-RegisterOnly`, `-DriverPath`, `-RootCACertName`, `-PS7`). |
 | `Get-/Add-/Set-/Remove-NDTComputer` | Manage machine blocks in `CustomSettings.json` and `Control\Projects\**\*.json` (`Add-NDTComputer -File` picks the Projects file; `SourceFile` on `Get-NDTComputer` output). |
 | `Get-/Add-/Set-/Remove-NDTOs` | Manage the OS catalog in `OS.json` (`-Unattend` sets the per-OS template). |
 | `Test-NDTDeployment` | Read-only dry run for a MAC: machine block and its source file, duplicate/unreadable machine files, sections, OS key, WIM, groups, actions, script paths, finish action. Entries starting with `_` (machine `Sections`, `DeploymentGroups`, group step keys) are comments, also skipped at deploy time: shown as `[IGNORED]`, never counted. Returns `$true`/`$false`. |

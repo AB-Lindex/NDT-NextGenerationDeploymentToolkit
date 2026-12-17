@@ -79,6 +79,104 @@ function Remove-NDTBootstrapArtefact {
     }
 }
 
+function Get-NDTAdkRoot {
+    # Private helper (not exported). The '...\Assessment and Deployment Kit' folder from KitsRoot10,
+    # else the default install path (which may not exist).
+    foreach ($rk in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots',
+                    'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots') {
+        $kitsRoot = (Get-ItemProperty -Path $rk -Name 'KitsRoot10' -ErrorAction SilentlyContinue).KitsRoot10
+        if ($kitsRoot) {
+            $adkRoot = Join-Path $kitsRoot 'Assessment and Deployment Kit'
+            if (Test-Path -LiteralPath $adkRoot) { return $adkRoot }
+        }
+    }
+    'C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit'
+}
+
+function Install-NDTAdkFromShare {
+    # Private helper (not exported). Installs the New-NDTPEImage prerequisites (Windows ADK Deployment
+    # Tools + WinPE add-on) with <LocalPath>\Applications\ADK\install.ps1, unless copype.cmd and the
+    # amd64 WinPE files are already present. Never throws; returns $true when the ADK is ready.
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)]
+        [string]$LocalPath
+    )
+
+    $winPERoot = Join-Path (Get-NDTAdkRoot) 'Windows Preinstallation Environment'
+    if ((Test-Path -LiteralPath (Join-Path $winPERoot 'copype.cmd')) -and (Test-Path -LiteralPath (Join-Path $winPERoot 'amd64'))) {
+        Write-Host '  [OK] Windows ADK + WinPE add-on already installed - skipping.' -ForegroundColor Gray
+        return $true
+    }
+
+    $adkScript = Join-Path $LocalPath 'Applications\ADK\install.ps1'
+    if (-not (Test-Path -LiteralPath $adkScript)) {
+        Write-Warning "ADK installer script not found: $adkScript"
+        return $false
+    }
+    if (-not $PSCmdlet.ShouldProcess($adkScript, 'Install Windows ADK + WinPE add-on')) { return $false }
+
+    Write-Host 'Installing Windows ADK + WinPE add-on (downloaded from Microsoft, takes several minutes)...' -ForegroundColor Cyan
+    # Separate Windows PowerShell 5.1 process: the script sets StrictMode/ErrorActionPreference and
+    # throws on failure, which then surfaces as a non-zero exit code. Out-Host keeps its output out of
+    # the return value.
+    $ps5 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    & $ps5 -NoProfile -ExecutionPolicy Bypass -File $adkScript | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Windows ADK installation failed (exit code $LASTEXITCODE). Installer logs: C:\temp\ADK-logs. Retry with New-NDTPEImage -IncludeADK."
+        return $false
+    }
+    $true
+}
+
+function Test-NDTWdsReady {
+    # Private helper (not exported). $true when the WDS role is installed (WDSServer service) and
+    # initialised (wdsutil /get-server exits 0). The WdsInstallState registry value from older guides
+    # is not present on all Windows Server versions.
+    [OutputType([bool])]
+    param ()
+    if (-not (Get-Service -Name 'WDSServer' -ErrorAction SilentlyContinue)) { return $false }
+    $wdsutil = Join-Path $env:WINDIR 'System32\wdsutil.exe'
+    if (-not (Test-Path -LiteralPath $wdsutil)) { return $false }
+    & $wdsutil /get-server /show:config 2>&1 | Out-Null
+    $LASTEXITCODE -eq 0
+}
+
+function Install-NDTWdsFromShare {
+    # Private helper (not exported). Installs and initialises WDS with <LocalPath>\Applications\WDS\install.ps1
+    # unless WDS is already initialised. Never throws; returns $true when WDS is ready.
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)]
+        [string]$LocalPath
+    )
+
+    if (Test-NDTWdsReady) {
+        Write-Host '  [OK] WDS already installed and initialised - skipping.' -ForegroundColor Gray
+        return $true
+    }
+
+    $wdsScript = Join-Path $LocalPath 'Applications\WDS\install.ps1'
+    if (-not (Test-Path -LiteralPath $wdsScript)) {
+        Write-Warning "WDS installer script not found: $wdsScript"
+        return $false
+    }
+    if (-not $PSCmdlet.ShouldProcess($wdsScript, 'Install and initialise WDS (RemoteInstall: C:\RemoteInstall)')) { return $false }
+
+    Write-Host 'Installing and initialising WDS...' -ForegroundColor Cyan
+    # The script does not stop on wdsutil errors, so the result is judged by Test-NDTWdsReady afterwards.
+    $ps5 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    & $ps5 -NoProfile -ExecutionPolicy Bypass -File $wdsScript | Out-Host
+    if (-not (Test-NDTWdsReady)) {
+        Write-Warning 'WDS installation failed: WDS is not initialised (wdsutil /get-server failed). Check the output above. Retry with New-NDTPEImage -IncludeWDS.'
+        return $false
+    }
+    Write-Host '  [OK] WDS installed and initialised' -ForegroundColor Green
+    $true
+}
+
 function Test-NDTModuleImport {
     # Private helper (not exported). Imports the module manifest in fresh Windows PowerShell 5.1
     # and PowerShell 7 processes (WinPE and first boot run 5.1, the step engine runs 7) and throws
@@ -191,9 +289,27 @@ function Install-NDT {
         URL of the GitHub repository archive ZIP to download seed control files from.
         Default: https://github.com/AB-Lindex/NDT-NextGenerationDeploymentToolkit/archive/refs/heads/main.zip
 
+    .PARAMETER SelfSigned
+        Passed to Install-NDTMonitor: create a self-signed certificate for the monitor
+        when no certificate is found (see Get-Help Install-NDTMonitor -Parameter SelfSigned).
+
+    .PARAMETER IncludeADK
+        Also install the New-NDTPEImage prerequisites - Windows ADK (Deployment Tools) and
+        the WinPE add-on - with Applications\ADK\install.ps1 from the new share. Skipped when
+        they are already installed. Needs internet access (the installers come from Microsoft).
+        A failure is reported as a warning; the share is still usable.
+
+    .PARAMETER IncludeWDS
+        Also install and initialise Windows Deployment Services with Applications\WDS\install.ps1
+        from the new share (RemoteInstall at C:\RemoteInstall, answers all clients, no PXE prompt,
+        DHCP coexistence when DHCP runs on this server, Hyper-V friendly TFTP). Skipped when WDS is
+        already initialised. A failure is reported as a warning; the share is still usable.
+
     .EXAMPLE
         Install-NDT
 
+    .EXAMPLE
+        Install-NDT -DeployUsername 'Corp\Deploy2026' -SelfSigned -IncludeADK -IncludeWDS
     .EXAMPLE
         Install-NDT -LocalPath D:\Deploy2026 -ShareName Deploy2026 -DeployUsername "Corp\Deploy2026"
 
@@ -222,6 +338,12 @@ function Install-NDT {
         [string]$Thumbprint,
         [Parameter()]
         [SecureString]$CertificatePassword,
+        [Parameter()]
+        [switch]$SelfSigned,
+        [Parameter()]
+        [switch]$IncludeADK,
+        [Parameter()]
+        [switch]$IncludeWDS,
         [Parameter()]
         [switch]$SkipMonitor
     )
@@ -422,12 +544,27 @@ function Install-NDT {
         if ($PSBoundParameters.ContainsKey('CertificatePath'))   { $monitorParams['CertificatePath']   = $CertificatePath }
         if ($PSBoundParameters.ContainsKey('Thumbprint'))        { $monitorParams['Thumbprint']        = $Thumbprint }
         if ($PSBoundParameters.ContainsKey('CertificatePassword')) { $monitorParams['CertificatePassword'] = $CertificatePassword }
+        if ($SelfSigned)                                         { $monitorParams['SelfSigned']          = $true }
         try {
             Install-NDTMonitor @monitorParams
         } catch {
             Write-Warning "NDT Monitor installation failed: $_"
             Write-Warning 'The deployment share is still usable. Re-run Install-NDTMonitor to retry.'
         }
+    }
+    #endregion
+
+    #region -- Windows ADK + WinPE add-on (New-NDTPEImage prerequisites) ----------
+    if ($IncludeADK) {
+        Write-Host "`nEnsuring Windows ADK + WinPE add-on..." -ForegroundColor Cyan
+        $null = Install-NDTAdkFromShare -LocalPath $LocalPath
+    }
+    #endregion
+
+    #region -- WDS (PXE boot; New-NDTPEImage registers the boot image) -----------
+    if ($IncludeWDS) {
+        Write-Host "`nEnsuring WDS..." -ForegroundColor Cyan
+        $null = Install-NDTWdsFromShare -LocalPath $LocalPath
     }
     #endregion
 
@@ -448,10 +585,10 @@ function Install-NDT {
     Write-Host ""
     Write-Host "  1. Build the WinPE boot image (WIM and optionally ISO):" -ForegroundColor White
     Write-Host "       New-NDTPEImage" -ForegroundColor Gray
-    Write-Host "     This requires the Windows ADK and WinPE Add-on to be installed." -ForegroundColor Gray
+    Write-Host "     This requires the Windows ADK and WinPE Add-on (New-NDTPEImage -IncludeADK installs them)." -ForegroundColor Gray
     Write-Host "     The resulting Boot\boot2026.wim is registered automatically in WDS." -ForegroundColor Gray
     Write-Host "     Use -SkipISO if you only need a WDS-served WIM (no ISO file)." -ForegroundColor Gray
-    Write-Host "     Use -SkipWDS if WDS is not yet configured on this server." -ForegroundColor Gray
+    Write-Host "     Use -SkipWDS if WDS is not yet configured on this server (-IncludeWDS sets it up)." -ForegroundColor Gray
     Write-Host ""
     Write-Host "  2. Import operating system images (WIM files):" -ForegroundColor White
     Write-Host "       Add-NDTOs -Key WIN2025DCG -Path 'Operating Systems\<folder>\install.wim' -Index 1" -ForegroundColor Gray
@@ -813,7 +950,8 @@ function Install-NDTMonitor {
              stamping the real log-folder path into web.config.
           4. Resolves the certificate (by -CertificatePath, -Thumbprint, or the
              host's FQDN) and imports it into LocalMachine\My when it comes from a
-             PFX (idempotent by thumbprint). No self-signed certificate is ever generated.
+             PFX (idempotent by thumbprint). With -SelfSigned, a self-signed
+             certificate is created when none is found.
           5. Creates / updates a dedicated application pool (.NET v4.0, Integrated).
           6. Removes the IIS Default Web Site, then creates / updates the monitor
              website with an HTTPS binding on the requested port.
@@ -821,8 +959,12 @@ function Install-NDTMonitor {
           8. Opens the inbound firewall port.
           9. Starts the app pool and website.
 
-        A certificate is mandatory: the monitor is HTTPS-only. If no PFX matching
-        this host's FQDN can be resolved the function aborts (no HTTP fallback).
+        A certificate is mandatory: the monitor is HTTPS-only. If no certificate
+        for this host's FQDN can be resolved and -SelfSigned is not given, the
+        function aborts (no HTTP fallback).
+
+        Deploying machines skip the certificate check when they post progress, so a
+        self-signed certificate works for reporting; only browsers will warn.
 
         Endpoints (served on https://<host>:<Port>):
           POST /progress          receive a progress update (JSON body)
@@ -854,9 +996,10 @@ function Install-NDTMonitor {
         Path to a PFX certificate file to bind to the HTTPS site. If omitted, the
         certificate is resolved by -Thumbprint (see below) or by this host's FQDN
         (a PFX named <fqdn>.pfx, or whose subject CN/SAN covers the FQDN, in
-        <LocalPath>\install\NDTMonitor). A certificate is required: if none is found
-        the function aborts (no self-signed certificate is ever generated, and there
-        is no HTTP fallback).
+        <LocalPath>\install\NDTMonitor, then a valid server certificate with a
+        private key in LocalMachine\My whose subject CN/SAN covers the FQDN).
+        A certificate is required: if none is found the function aborts unless
+        -SelfSigned is given (there is no HTTP fallback).
 
     .PARAMETER Thumbprint
         Select the certificate by thumbprint instead of FQDN. Matched first against
@@ -868,11 +1011,20 @@ function Install-NDTMonitor {
         Password for the PFX certificate as a SecureString.
         If not supplied, uses the standard NDT Monitor certificate password.
 
+    .PARAMETER SelfSigned
+        When no certificate is found, create a self-signed one in LocalMachine\My
+        (DNS names: FQDN and short host name, RSA 2048, SHA256, valid 5 years).
+        Later runs find it again by FQDN, so the switch is only needed once.
+        Ignored when a certificate is found.
+
     .EXAMPLE
         Install-NDTMonitor
 
     .EXAMPLE
         Install-NDTMonitor -Port 8443 -Verbose
+
+    .EXAMPLE
+        Install-NDTMonitor -SelfSigned
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param (
@@ -893,7 +1045,9 @@ function Install-NDTMonitor {
         [Parameter()]
         [string]$Thumbprint,
         [Parameter()]
-        [SecureString]$CertificatePassword = (ConvertTo-SecureString '1q2w3e4r' -AsPlainText -Force)
+        [SecureString]$CertificatePassword = (ConvertTo-SecureString '1q2w3e4r' -AsPlainText -Force),
+        [Parameter()]
+        [switch]$SelfSigned
     )
 
     # -- Verify Administrator ----------------------------------------------------
@@ -921,6 +1075,7 @@ function Install-NDTMonitor {
         if ($PSBoundParameters.ContainsKey('LogRoot') -and $LogRoot) { $inner += " -LogRoot '$LogRoot'" }
         if ($CertificatePath) { $inner += " -CertificatePath '$CertificatePath'" }
         if ($Thumbprint) { $inner += " -Thumbprint '$Thumbprint'" }
+        if ($SelfSigned) { $inner += ' -SelfSigned' }
         if ($CertificatePassword) {
             $bstr5 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($CertificatePassword)
             $plain5 = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr5)
@@ -942,15 +1097,28 @@ function Install-NDTMonitor {
     }
 
     # -- Resolve the certificate for THIS host -----------------------------------
-    # Never generate a self-signed certificate (modern browsers reject them).
     # Resolution order:
     #   1. -CertificatePath (explicit PFX file), else
     #   2. -Thumbprint: a cert already in LocalMachine\My, else a PFX on disk whose
     #      thumbprint matches, else
-    #   3. FQDN match: <fqdn>.pfx, then any *.pfx whose subject CN or SAN covers the FQDN.
+    #   3. FQDN match: <fqdn>.pfx, then any *.pfx whose subject CN or SAN covers the FQDN,
+    #      then a valid server cert with a private key in LocalMachine\My covering the FQDN, else
+    #   4. -SelfSigned: create a self-signed cert in LocalMachine\My.
     # A certificate is mandatory - the monitor is HTTPS-only and aborts if none is found.
     $localFqdn = [System.Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName
     $storeThumbprint = $null   # set when an already-imported cert is matched (no PFX file needed)
+    $getCertNames = {
+        param($cert)
+        $names = @()
+        if ($cert.Subject -match 'CN=([^,]+)') { $names += $Matches[1].Trim() }
+        $sanExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+        if ($sanExt) {
+            foreach ($m in [regex]::Matches($sanExt.Format($false), 'DNS Name=([^,]+)')) {
+                $names += $m.Groups[1].Value.Trim()
+            }
+        }
+        $names
+    }
 
     if (-not $CertificatePath -and $Thumbprint) {
         $wantTp = ($Thumbprint -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
@@ -992,14 +1160,7 @@ function Install-NDTMonitor {
                         [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::DefaultKeySet)
                 } catch { continue }
 
-                $certNames = @()
-                if ($probe.Subject -match 'CN=([^,]+)') { $certNames += $Matches[1].Trim() }
-                $sanExt = $probe.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-                if ($sanExt) {
-                    foreach ($m in [regex]::Matches($sanExt.Format($false), 'DNS Name=([^,]+)')) {
-                        $certNames += $m.Groups[1].Value.Trim()
-                    }
-                }
+                $certNames = & $getCertNames $probe
                 $probe.Dispose()
 
                 if ($certNames -contains $localFqdn) {
@@ -1011,13 +1172,45 @@ function Install-NDTMonitor {
         }
     }
 
+    if (-not $CertificatePath -and -not $storeThumbprint) {
+        # A certificate already installed for this host: CA-enrolled, or created by an earlier -SelfSigned run.
+        $now = Get-Date
+        $storeMatch = Get-ChildItem Cert:\LocalMachine\My |
+            Where-Object {
+                $_.HasPrivateKey -and $_.NotBefore -le $now -and $_.NotAfter -gt $now -and
+                (-not $_.EnhancedKeyUsageList -or (@($_.EnhancedKeyUsageList.ObjectId) -contains '1.3.6.1.5.5.7.3.1')) -and
+                ((& $getCertNames $_) -contains $localFqdn)
+            } |
+            Sort-Object NotAfter -Descending |
+            Select-Object -First 1
+        if ($storeMatch) {
+            $storeThumbprint = $storeMatch.Thumbprint
+            Write-Verbose "Matched certificate '$($storeMatch.Subject)' in LocalMachine\My to local FQDN '$localFqdn' (thumbprint: $storeThumbprint)."
+        }
+    }
+
+    if (-not $CertificatePath -and -not $storeThumbprint -and $SelfSigned) {
+        $dnsNames = @($localFqdn, ($localFqdn -split '\.')[0]) | Select-Object -Unique
+        if ($PSCmdlet.ShouldProcess(($dnsNames -join ', '), 'Create self-signed certificate in LocalMachine\My')) {
+            $newCert = New-SelfSignedCertificate -DnsName $dnsNames -CertStoreLocation 'Cert:\LocalMachine\My' `
+                -FriendlyName 'NDT Monitor (self-signed)' -NotAfter (Get-Date).AddYears(5) `
+                -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 `
+                -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.1') -ErrorAction Stop
+            $storeThumbprint = $newCert.Thumbprint
+            Write-Host "Created self-signed certificate for $($dnsNames -join ', ') (thumbprint: $storeThumbprint, valid until $($newCert.NotAfter.ToString('yyyy-MM-dd')))." -ForegroundColor Green
+            Write-Host '  Deployments report progress with it; browsers warn unless they trust it.' -ForegroundColor Gray
+        } else {
+            $storeThumbprint = 'SELF-SIGNED (WhatIf)'
+        }
+    }
+
     if ($storeThumbprint) {
         Write-Verbose "Using certificate from LocalMachine\My (thumbprint: $storeThumbprint)."
     } elseif ($CertificatePath -and (Test-Path $CertificatePath)) {
         Write-Verbose "Using certificate: $CertificatePath"
     } else {
         $tpHint = if ($Thumbprint) { " with thumbprint '$Thumbprint'" } else { '' }
-        throw "No certificate found$tpHint for '$localFqdn' (searched LocalMachine\My and $sourceDir). The NDT Monitor is HTTPS-only and requires a certificate - supply -CertificatePath, -Thumbprint, or place '<fqdn>.pfx' (or a PFX whose subject CN/SAN covers the FQDN) in that folder."
+        throw "No certificate found$tpHint for '$localFqdn' (searched LocalMachine\My and $sourceDir). The NDT Monitor is HTTPS-only and requires a certificate - supply -CertificatePath, -Thumbprint, place '<fqdn>.pfx' (or a PFX whose subject CN/SAN covers the FQDN) in that folder, or add -SelfSigned to create a self-signed certificate."
     }
 
     Write-Host "`nInstalling NDT Monitor (IIS)..." -ForegroundColor Cyan
@@ -1318,14 +1511,16 @@ function New-NDTPEImage {
              into the mounted image. F8 in WinPE opens a command prompt and
              WinPE does not restart until every F8 prompt is closed.
           6. Commits the WIM and copies it to Boot\boot2026.wim.
-          7. Updates the WDS boot image (unless -SkipWDS is specified).
+          7. Updates the WDS boot image (unless -SkipWDS is specified) and makes it the
+             default boot image for x64 (BIOS) and x64uefi (UEFI) clients (production
+             image only, not -PS7).
           8. Creates two bootable ISOs (unless -SkipISO is specified):
                - Boot\boot2026.iso      : hybrid BIOS/EFI via MakeWinPEMedia
                  (Gen 1 VMs and reference-image capture; press-any-key prompt).
                - Boot\boot2026-uefi.iso : UEFI-only, no-prompt via oscdimg with
                  efisys_noprompt.bin (Gen 2 VMs; boots unattended, no keypress).
 
-        Requires the Windows ADK and WinPE Add-on:
+        Requires the Windows ADK and WinPE Add-on (-IncludeADK installs them):
           https://learn.microsoft.com/windows-hardware/get-started/adk-install
 
     .PARAMETER LocalPath
@@ -1384,9 +1579,20 @@ function New-NDTPEImage {
         -PS7ZipPath is not supplied. If omitted, the latest release's win-x64.zip asset
         is resolved from the GitHub releases API.
 
+    .PARAMETER IncludeADK
+        Before building, install the Windows ADK (Deployment Tools) and WinPE add-on with
+        <LocalPath>\Applications\ADK\install.ps1 when they are missing. Needs internet
+        access (the installers come from Microsoft). Ignored with -RegisterOnly.
+
+    .PARAMETER IncludeWDS
+        Before building, install and initialise WDS with <LocalPath>\Applications\WDS\install.ps1
+        when it is not initialised yet. Ignored (with a warning) together with -SkipWDS.
+
     .EXAMPLE
         New-NDTPEImage
 
+    .EXAMPLE
+        New-NDTPEImage -IncludeADK -IncludeWDS
     .EXAMPLE
         New-NDTPEImage -SkipISO -Verbose
 
@@ -1442,7 +1648,13 @@ function New-NDTPEImage {
         [string]$PS7ZipPath,
 
         [Parameter()]
-        [string]$PS7ZipUrl
+        [string]$PS7ZipUrl,
+
+        [Parameter()]
+        [switch]$IncludeADK,
+
+        [Parameter()]
+        [switch]$IncludeWDS
     )
 
     # -- Verify Administrator ----------------------------------------------------
@@ -1456,27 +1668,20 @@ function New-NDTPEImage {
     }
 
     # -- Pre-flight: verify WDS is configured (skip if -SkipWDS) ----------------
+    if ($IncludeWDS -and $SkipWDS) {
+        Write-Warning '-IncludeWDS is ignored together with -SkipWDS.'
+    }
     if (-not $SkipWDS) {
-        # Two-stage check:
-        #   1. Service exists  -  the WDS role is installed.
-        #   2. wdsutil /get-server exit code  -  0 means WDS is initialized and configured;
-        #      non-zero means the role is present but wdsutil /Initialize-Server has not
-        #      been run yet (or the service is stopped/broken).
-        # Note: the WdsInstallState registry value documented in older guides is not
-        #       present on all Windows Server versions and cannot be relied upon.
-        $wdsSvc = Get-Service -Name 'WDSServer' -ErrorAction SilentlyContinue
-        $wdsReady = $false
-        if ($wdsSvc) {
-            wdsutil /get-server /show:config 2>&1 | Out-Null
-            $wdsReady = ($LASTEXITCODE -eq 0)
-        }
+        if ($IncludeWDS) { $null = Install-NDTWdsFromShare -LocalPath $LocalPath }
 
-        if (-not $wdsReady) {
+        if (-not (Test-NDTWdsReady)) {
             Write-Warning @'
 WDS (Windows Deployment Services) is not configured on this server.
 The build will complete, but the WDS boot-image update (Step 7) will fail.
 
-To configure WDS before running this command:
+To configure WDS before running this command, either let NDT do it:
+    New-NDTPEImage -IncludeWDS
+or do it by hand:
   1. Install the WDS role if not already present:
        Install-WindowsFeature WDS -IncludeManagementTools
   2. Configure it (replace paths/options as needed):
@@ -1501,15 +1706,10 @@ To skip WDS and build the WIM only:
     $unattendSource     = Join-Path $winPEScriptDir 'Unattend.xml'
 
     # -- Locate Windows ADK ------------------------------------------------------
-    $adkRoot    = $null
-    $adkRegPath = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots'
-    if (Test-Path $adkRegPath) {
-        $kitsRoot = (Get-ItemProperty -Path $adkRegPath -Name 'KitsRoot10' -ErrorAction SilentlyContinue).KitsRoot10
-        if ($kitsRoot) { $adkRoot = Join-Path $kitsRoot 'Assessment and Deployment Kit' }
+    if ($IncludeADK -and -not $RegisterOnly) {
+        $null = Install-NDTAdkFromShare -LocalPath $LocalPath
     }
-    if (-not $adkRoot -or -not (Test-Path $adkRoot)) {
-        $adkRoot = 'C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit'
-    }
+    $adkRoot = Get-NDTAdkRoot
 
     if (-not $RegisterOnly) {
         $winPERoot = Join-Path $adkRoot 'Windows Preinstallation Environment'
@@ -1527,10 +1727,10 @@ To skip WDS and build the WIM only:
         }
 
         if (-not (Test-Path $copypeCmd)) {
-            throw "copype.cmd not found at: $copypeCmd`nInstall the Windows ADK + WinPE Add-on: https://learn.microsoft.com/windows-hardware/get-started/adk-install"
+            throw "copype.cmd not found at: $copypeCmd`nInstall the Windows ADK + WinPE Add-on (New-NDTPEImage -IncludeADK does it): https://learn.microsoft.com/windows-hardware/get-started/adk-install"
         }
         if (-not (Test-Path $winPEArch)) {
-            throw "WinPE amd64 files not found at: $winPEArch`nThe WinPE Add-on is a separate download from the ADK: https://learn.microsoft.com/windows-hardware/get-started/adk-install"
+            throw "WinPE amd64 files not found at: $winPEArch`nThe WinPE Add-on is a separate download from the ADK (New-NDTPEImage -IncludeADK installs both): https://learn.microsoft.com/windows-hardware/get-started/adk-install"
         }
     } else {
         if (-not (Test-Path $wimFile)) {
@@ -1988,6 +2188,20 @@ cmd.exe /k
                 Write-Host '  Starting WDS service...' -ForegroundColor Gray
                 Start-Service WDSServer
                 Write-Host '  [OK] WDS started' -ForegroundColor Green
+
+                # Default boot image for BIOS and UEFI clients. Without an x64uefi default, UEFI PXE
+                # clients fail with 0xc0000001. The -PS7 POC image never becomes the default.
+                if (-not $PS7) {
+                    $defaultBootImage = "Boot\x64\Images\$wimLeaf"
+                    foreach ($arch in 'x64', 'x64uefi') {
+                        $setOut = wdsutil /Set-Server /BootImage:"$defaultBootImage" /Architecture:$arch 2>&1
+                        if ($LASTEXITCODE -eq 0) {
+                            Write-Host "  [OK] Default boot image ($arch): $defaultBootImage" -ForegroundColor Green
+                        } else {
+                            Write-Warning "Could not set the WDS default boot image for $arch (exit code $LASTEXITCODE): $(($setOut | Out-String).Trim())"
+                        }
+                    }
+                }
             }
         } else {
             Write-Verbose 'Step 7: WDS update skipped (-SkipWDS).'

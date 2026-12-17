@@ -9,8 +9,8 @@ boot; the deploy share is a standard Windows SMB share.
 
 - Windows PowerShell 5.1 or PowerShell 7+ (PowerShell 7 recommended for importing; commands that need IIS or WDS relaunch under `powershell.exe` automatically)
 - Administrator rights (share creation, IIS, WDS, and WinPE build all require it)
-- Windows Server with Desktop Experience if you use WDS (Server Core has no WDS image store)
-- Windows ADK + WinPE Add-on, stable `10.1.26100.x` (only for `New-NDTPEImage`; the `10.1.28000.x` preview kit does not work for x64)
+- Windows Server with Desktop Experience if you use WDS (Server Core has no WDS image store). `-IncludeWDS` on `Install-NDT` or `New-NDTPEImage` installs and initialises WDS from the share's `Applications\WDS\install.ps1` (skipped when already initialised)
+- Windows ADK + WinPE Add-on, stable `10.1.26100.x` (only for `New-NDTPEImage`; the `10.1.28000.x` preview kit does not work for x64). `-IncludeADK` on `Install-NDT` or `New-NDTPEImage` installs both from the share's `Applications\ADK\install.ps1` (skipped when already installed)
 - Internet access to GitHub for `Install-NDT` and `Update-NDT`
 - `Microsoft.PowerShell.ConsoleGuiTools` (only for `New-NDTComputerTui`)
 
@@ -55,7 +55,11 @@ Watch-NDTDeployment -Computername srv05
 
 `Install-NDT` parameters: `-LocalPath` (default `C:\Deploy2026`), `-ShareName`, `-ShareUNC`,
 `-DeployUsername` (default `Corp\Deploy2026`), `-DeployPassword` (mandatory, prompted),
-`-RepoZipUrl`, `-MonitorPort` (default `9999`) and `-SkipMonitor`.
+`-RepoZipUrl`, `-MonitorPort` (default `9999`), the monitor certificate (`-CertificatePath`,
+`-Thumbprint`, `-CertificatePassword`, or `-SelfSigned` to create a self-signed one when none is
+found), `-IncludeADK` (also install the Windows ADK + WinPE Add-on for `New-NDTPEImage`; a failure
+is only a warning), `-IncludeWDS` (also install and initialise WDS; a failure is only a warning)
+and `-SkipMonitor`.
 
 ## Commands
 
@@ -63,8 +67,8 @@ Watch-NDTDeployment -Computername srv05
 |---|---|
 | `Install-NDT` | Bootstrap a new deployment share (download code, stamp credentials, create SMB share, give the deploy account NTFS Read on the share and Modify on `Operating Systems`, `Reference` and `Logs\progress`, install the monitor). |
 | `Update-NDT` | In-place upgrade that refreshes code while preserving Control config, credentials, WIMs, certificates, and logs. |
-| `Install-NDTMonitor` | Install the NDT Monitor IIS progress web service (idempotent). |
-| `New-NDTPEImage` | Build the WinPE boot WIM, two bootable ISOs (Gen 1 hybrid + Gen 2 UEFI no-prompt), inject drivers and the F8 command prompt, and update the WDS boot image. Switches: `-SkipISO`, `-SkipWDS`, `-RegisterOnly`, `-DriverPath`, `-DeploySection`, `-RootCACertName`, `-PS7` (experimental). |
+| `Install-NDTMonitor` | Install the NDT Monitor IIS progress web service (idempotent, HTTPS only). Certificate by `-CertificatePath`, `-Thumbprint`, or the server's FQDN (PFX in `install\NDTMonitor`, else `LocalMachine\My`); `-SelfSigned` creates a self-signed one (FQDN + short name, 5 years) when none is found. Deploying machines skip the certificate check, so self-signed works for progress reporting. |
+| `New-NDTPEImage` | Build the WinPE boot WIM, two bootable ISOs (Gen 1 hybrid + Gen 2 UEFI no-prompt), inject drivers and the F8 command prompt, and update the WDS boot image (also set as the WDS default for x64 and x64uefi clients). Switches: `-IncludeADK`, `-IncludeWDS`, `-SkipISO`, `-SkipWDS`, `-RegisterOnly`, `-DriverPath`, `-DeploySection`, `-RootCACertName`, `-PS7` (experimental). |
 | `Get-NDTComputer` / `Add-NDTComputer` / `Set-NDTComputer` / `Remove-NDTComputer` | Manage per-machine entries in `CustomSettings.json` and in `Control\Projects\**\*.json` (see below). |
 | `Remove-NDTProgress` | Delete a computer's NDT Monitor progress file (called by `Add-`/`Remove-NDTComputer`). |
 | `Get-NDTOs` / `Add-NDTOs` / `Set-NDTOs` / `Remove-NDTOs` | Manage the OS catalog in `OS.json`. |
@@ -135,7 +139,7 @@ the DVD does not need to be ejected between phases.
 Other `New-NDTPEImage` inputs:
 
 - **Drivers**: everything under `Drivers\PE` (or `-DriverPath`) is injected with `DISM /Add-Driver /Recurse /ForceUnsigned`, so WinPE can see NICs and storage it lacks (e.g. VMware `vmxnet3`/`pvscsi`). Drivers for the deployed OS live in `Drivers\OS\<Platform>` and are injected by `install.ps1`, not by this command.
-- **Internal HTTPS**: `-RootCACertName <subject>` exports that root certificate from this host and imports it into WinPE at boot, so the NDT Monitor can use an internal-CA HTTPS endpoint.
+- **Internal HTTPS**: `-RootCACertName <subject>` exports that root certificate from this host and imports it into WinPE at boot, for scripts that validate TLS themselves (e.g. `Invoke-NDTSql` with `Encrypt`). The NDT Monitor does not need it: progress posts skip the certificate check.
 - **`-PS7`**: experimental image with PowerShell 7 inside WinPE, written to separate `boot2026-ps7.*` files so the production image is never overwritten. Unsupported by Microsoft. It needs more memory: WinPE has no page file, and with Hyper-V Dynamic Memory the RAM taken back from an idle WinPE is not returned fast enough for a sudden spike. With a Minimum RAM of about 1.4 GB, a second `pwsh` started from F8 during the image apply ran WinPE out of memory (DISM error 1450). Set the VM's Minimum RAM to at least 2048 MB for the PS7 image (about 2560 MB if you start `pwsh` from F8 during the apply), or use `cmd` in F8 then.
 
 ### F8 command prompt

@@ -11,11 +11,12 @@ wdsutil.exe /Set-Server /AnswerClients:All
 # Boot: auto-continue PXE boot without prompt for both known and unknown clients
 wdsutil.exe /Set-Server /PxePromptPolicy /Known:NoPrompt /New:NoPrompt
 
-# DHCP: do not listen on port 67, do not set DHCP option 60 (only needed when DHCP is co-located)
+# DHCP on the same server: WDS must not bind port 67 (DHCP owns it) and DHCP option 60
+# (PXEClient) must be set so PXE clients find WDS (Microsoft: UseDHCPPorts:No + DHCPOption60:Yes).
 if (Get-Service -Name DHCPServer -ErrorAction SilentlyContinue) {
-    wdsutil.exe /Set-Server /UseDHCPPorts:No /DHCPOption60:No
+    wdsutil.exe /Set-Server /UseDHCPPorts:No /DHCPOption60:Yes
 } else {
-    "DHCP Server service not found on this machine — skipping DHCP coexistence settings (expected when DHCP is on a separate server)"
+    "DHCP Server service not found on this machine - skipping DHCP coexistence settings (expected when DHCP is on a separate server)"
 }
 
 # TFTP block size: 1024 bytes (requires service restart to take effect)
@@ -31,13 +32,12 @@ wdsutil.exe /Set-Server /Transport /EnableTFTPVariableWindowExtension:No
 Restart-Service -Name WDSServer -Force
 
 <#
-    NOTE: after adding the WinPE boot image via:
-        wdsutil /Add-Image /ImageFile:"C:\Deploy2026\Boot\boot2026.wim" /ImageType:Boot /Name:"NDT PE Boot 2026"
+    NOTE: New-NDTPEImage adds the WinPE boot image and sets it as the default boot image for
+    BOTH x64 (BIOS) and x64uefi (UEFI) clients. Without the default, UEFI clients get 0xc0000001
+    "Windows failed to start" because WDS finds no default boot image for x64uefi.
+    Manual equivalent (path relative to RemoteInstall):
 
-    Set it as the default boot image for BOTH x64 (BIOS) and x64uefi (UEFI) clients.
-    Without this, UEFI clients get 0xc0000001 "Windows failed to start" because WDS
-    finds no default boot image for the x64uefi architecture and aborts the session.
-
-    wdsutil /Set-Server /BootImage:boot2026.wim /Architecture:x64uefi
-    wdsutil /Set-Server /BootImage:boot2026.wim /Architecture:x64
+    wdsutil /Add-Image /ImageFile:"C:\Deploy2026\Boot\boot2026.wim" /ImageType:Boot /Name:"NDT PE Boot 2026"
+    wdsutil /Set-Server /BootImage:Boot\x64\Images\boot2026.wim /Architecture:x64
+    wdsutil /Set-Server /BootImage:Boot\x64\Images\boot2026.wim /Architecture:x64uefi
 #>

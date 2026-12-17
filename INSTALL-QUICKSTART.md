@@ -16,9 +16,9 @@ For the full command reference see [install/NDT/README.md](install/NDT/README.md
 |---|---|
 | Everything | Local administrator, internet access to GitHub and PSGallery |
 | `Install-NDT` | A deploy account that clients use to map the share (e.g. `CORP\Deploy2026`) |
-| `Install-NDTMonitor` | A **PFX certificate** for this server's FQDN (internal CA is fine) |
-| `New-NDTPEImage` | Windows ADK + WinPE Add-on, stable `10.1.26100.x` (the `10.1.28000.x` preview kit does not work for x64) |
-| WDS boot image only | The WDS role, installed and initialised by you (NDT does not do this) |
+| `Install-NDTMonitor` | A **certificate** for this server's FQDN: a PFX, or one already in `LocalMachine\My` (internal CA is fine). Or let NDT create a **self-signed** one with `-SelfSigned` |
+| `New-NDTPEImage` | Windows ADK + WinPE Add-on, stable `10.1.26100.x` (the `10.1.28000.x` preview kit does not work for x64). `-IncludeADK` on `Install-NDT` or `New-NDTPEImage` installs both for you |
+| WDS boot image only | The WDS role, installed and initialised. `-IncludeWDS` on `Install-NDT` or `New-NDTPEImage` does it for you |
 
 Install the NDT module from PSGallery:
 
@@ -40,7 +40,8 @@ Install-NDT -DeployUsername 'CORP\Deploy2026' -SkipMonitor
 
 You are prompted for the deploy password (`-DeployPassword` is a SecureString and mandatory).
 Optional parameters: `-LocalPath` (default `C:\Deploy2026`), `-ShareName` (default `Deploy2026`),
-`-ShareUNC` (default `\\<this host FQDN>\Deploy2026`).
+`-ShareUNC` (default `\\<this host FQDN>\Deploy2026`), `-IncludeADK` and `-IncludeWDS` (also install
+the WinPE build prerequisites and WDS, see [section 4](#4-build-the-winpe-boot-image)).
 
 What it does:
 
@@ -63,8 +64,8 @@ Get-Content C:\Deploy2026\version.json
 ## 3. Install the NDT Monitor
 
 The monitor is an IIS web service that shows live deployment progress. It is **HTTPS only**:
-a certificate is mandatory, no self-signed certificate is generated and there is no HTTP fallback.
-If no certificate can be resolved, the command aborts.
+a certificate is mandatory and there is no HTTP fallback. If no certificate can be resolved, the
+command aborts, unless you add `-SelfSigned` (see [Certificate handling](#certificate-handling)).
 
 Run it after `Install-NDT` (or later, on a share installed with `-SkipMonitor`):
 
@@ -91,13 +92,23 @@ The certificate is resolved in this order:
 2. **`-Thumbprint`** - a certificate already in `LocalMachine\My` (no PFX needed), otherwise a PFX
    in `C:\Deploy2026\install\NDTMonitor` with that thumbprint.
 3. **FQDN match (default)** - `<fqdn>.pfx` in `C:\Deploy2026\install\NDTMonitor`, otherwise any
-   `*.pfx` there whose subject CN or SAN contains this server's FQDN.
+   `*.pfx` there whose subject CN or SAN contains this server's FQDN, otherwise a valid server
+   certificate with a private key in `LocalMachine\My` whose CN or SAN contains the FQDN.
+4. **`-SelfSigned`** - only when nothing above is found: a self-signed certificate is created in
+   `LocalMachine\My` (DNS names: FQDN and short host name, RSA 2048, valid 5 years). Re-runs and
+   `Update-NDT -UpdateMonitor` find it again through step 3, so the switch is needed only once.
+
+**Self-signed is fine for deployments.** Deploying machines (WinPE and the first-boot step engine)
+skip the certificate check when they post progress, so they report with a self-signed or an
+internal-CA certificate alike, and WinPE does not need to trust it. Only browsers (and admin tools
+such as `Invoke-RestMethod`) warn about it; trust the certificate on those clients, or use
+`-SkipCertificateCheck` (`Watch-NDTDeployment` has it too).
 
 PFX files are imported into `LocalMachine\My` (idempotent by thumbprint). The PFX password is
 `-CertificatePassword` (SecureString); if you omit it, the NDT default PFX password is tried, so
 pass your own password for your own PFX.
 
-Examples for the three scenarios:
+Examples for the four scenarios:
 
 ```powershell
 # A) PFX named <fqdn>.pfx placed in the monitor folder (nothing else to specify)
@@ -111,22 +122,43 @@ Install-NDTMonitor -Thumbprint 'AB12...'
 # C) PFX anywhere on disk
 Install-NDTMonitor -CertificatePath 'D:\certs\ndt01.corp.dev.pfx' `
                    -CertificatePassword (Read-Host 'PFX password' -AsSecureString)
+
+# D) No certificate at hand: create a self-signed one
+Install-NDTMonitor -SelfSigned
 ```
+
+`Install-NDT` accepts `-SelfSigned` as well and passes it on.
 
 Other options: `-Port` (default 443), `-SitePath`, `-SiteName`, `-AppPoolName`, `-LogRoot`.
 
-Verify (browse from a client that trusts the issuing CA):
+Verify (add `-SkipCertificateCheck` if this client does not trust the certificate):
 
 ```powershell
 Invoke-RestMethod https://ndt01.corp.dev/progress   # returns [] until a machine reports
 ```
 
-Dashboard: `https://<server-fqdn>:<port>/`. The client name in `MonitorUrl` must match the certificate
-name, and WinPE must trust the issuing CA (see `-RootCACertName` in the next section).
+Dashboard: `https://<server-fqdn>:<port>/`. Deploying machines do not validate the certificate, so
+neither the name in `MonitorUrl` nor the issuer matters for progress reporting; for a warning-free
+browser, open the dashboard by a name on the certificate from a client that trusts it.
 
 ## 4. Build the WinPE boot image
 
-Install the Windows ADK and the WinPE Add-on first (both, stable `10.1.26100.x`):
+`New-NDTPEImage` needs the Windows ADK and the WinPE Add-on (both, stable `10.1.26100.x`).
+Let NDT install them with `-IncludeADK`, either during `Install-NDT` or on the first build:
+
+```powershell
+Install-NDT -DeployUsername 'CORP\Deploy2026' -IncludeADK   # with the share
+New-NDTPEImage -IncludeADK                                  # or right before the build
+```
+
+`-IncludeADK` runs `Applications\ADK\install.ps1` from the share: it downloads the current
+Microsoft installers (internet access needed), checks their Microsoft signature and the
+`10.1.26100.*` version, installs Deployment Tools + WinPE, applies an ADK servicing patch staged in
+that folder as `Windows_ADK_*Update*.zip`, and verifies `copype.cmd`. It is skipped when the ADK
+and WinPE are already installed. Installer logs go to `C:\temp\ADK-logs`. A failure is a warning
+in `Install-NDT` (the share is still usable); `New-NDTPEImage` then stops because the ADK is missing.
+
+To install it yourself instead:
 <https://learn.microsoft.com/windows-hardware/get-started/adk-install>
 
 `New-NDTPEImage` always builds a fresh `Boot\boot2026.wim` from the ADK and reads the deploy
@@ -135,14 +167,29 @@ deploy share path and credentials, so keep `Boot\` protected.
 
 ### With WDS (WIM registered in WDS, plus ISOs)
 
-Install and initialise WDS once (NDT does not do this for you):
+WDS must be installed and initialised once. Let NDT do it with `-IncludeWDS`, either during
+`Install-NDT` or on the build itself:
+
+```powershell
+New-NDTPEImage -IncludeWDS
+```
+
+`-IncludeWDS` runs `Applications\WDS\install.ps1` from the share and is skipped when WDS is already
+initialised. The script installs the WDS role, initialises it standalone with `C:\RemoteInstall`,
+answers all clients without a PXE prompt, sets the DHCP coexistence options when the DHCP Server
+role runs on the same server (`UseDHCPPorts:No`, `DHCPOption60:Yes`), and uses a 1024-byte TFTP
+block size without the variable window (reliable on Hyper-V). A failure is a warning: the build
+continues, and only the WDS registration fails. If DHCP runs on another server, point PXE clients
+at WDS there (DHCP options or an IP helper).
+
+To set it up by hand instead:
 
 ```powershell
 Install-WindowsFeature WDS -IncludeManagementTools
 wdsutil /Initialize-Server /RemInst:"C:\RemoteInstall"
 ```
 
-Then build:
+Then build (the following builds need no switch):
 
 ```powershell
 New-NDTPEImage
@@ -150,7 +197,8 @@ New-NDTPEImage
 
 Result in `C:\Deploy2026\Boot\`:
 
-- `boot2026.wim` - also registered as the WDS boot image "NDT PE Boot 2026"
+- `boot2026.wim` - also registered as the WDS boot image "NDT PE Boot 2026" and set as the WDS
+  default boot image for x64 (BIOS) and x64uefi (UEFI) clients
 - `boot2026.iso` - hybrid BIOS/UEFI (Gen 1 VMs, reference-image capture, "press any key" prompt)
 - `boot2026-uefi.iso` - UEFI only, boots unattended (Gen 2 VMs)
 
@@ -174,8 +222,10 @@ the ISO (attach it to the VM or write it to USB).
 
 | Parameter | Purpose |
 |---|---|
+| `-IncludeADK` | Install the Windows ADK + WinPE Add-on first when they are missing |
+| `-IncludeWDS` | Install and initialise WDS first when it is not initialised (ignored with `-SkipWDS`) |
 | `-DriverPath <folder[]>` | Inject extra NIC / storage drivers into the image (default `Drivers\PE`) |
-| `-RootCACertName <subject>` | Export that root CA from this server and trust it inside WinPE, so the HTTPS monitor works from PE with an internal CA |
+| `-RootCACertName <subject>` | Export that root CA from this server and trust it inside WinPE, for scripts that validate TLS themselves (e.g. `Invoke-NDTSql` with `Encrypt`). Not needed for monitor progress reporting |
 | `-DeploySection <name>` | Read share credentials from another section of `Sections.json` (default `Deploy`) |
 | `-SkipISO` | Build the WIM (and WDS registration) only |
 | `-WhatIf` / `-Verbose` | Preview or see detail |
