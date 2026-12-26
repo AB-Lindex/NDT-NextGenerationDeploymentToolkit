@@ -1,0 +1,108 @@
+{
+  "_Project": "PKI2028: post-quantum (ML-DSA-87) PKI and AD DS lab - Applications\\PKI2028. The MACs are placeholders: replace them with the real VM MACs.",
+  "00:15:5D:28:28:01": {
+    "OS": "WIN2025DCG",
+    "Computername": "ROOTCA28",
+    "IPAddress": "10.0.1.111/24",
+    "AdminPassword": "Qantas-707",
+    "DefaultGateway": "10.0.1.1",
+    "DNSServers": "10.0.1.110",
+    "JoinDomain": "WORKGROUP",
+    "Sections": {
+      "Locale": "Sweden"
+    },
+    "PostPEScript": [
+      "PKI2028 Hosts"
+    ],
+    "DeploymentGroups": [
+      "General Settings",
+      "PQC Hardening 2028",
+      "RootCA 2028"
+    ],
+    "NDTName": "ndt01.corp.dev",
+    "NDTIP": "10.0.3.16",
+    "CACommonName": "PKI2028-MLDSA87-Root",
+    "MLDSAParameterSet": "87",
+    "CdpHost": "crl.pkilab28.corp",
+    "IssuingCAIP": "10.0.1.112",
+    "DCName": "DC28",
+    "DomainDNSName": "ad28.corp",
+    "DomainNetBiosName": "AD28",
+    "DCAdminPwd": "Qantas-717"
+  },
+  "00:15:5D:28:28:02": {
+    "OS": "WIN2025DCG",
+    "Computername": "DC28",
+    "IPAddress": "10.0.1.110/24",
+    "AdminPassword": "Qantas-717",
+    "DefaultGateway": "10.0.1.1",
+    "DNSServers": "127.0.0.1",
+    "JoinDomain": "WORKGROUP",
+    "Sections": {
+      "Locale": "Sweden"
+    },
+    "PostPEScript": [
+      "PKI2028 Hosts"
+    ],
+    "DeploymentGroups": [
+      "General Settings",
+      "ADDS 2028",
+      "ADDSFinished",
+      "DNS 2028",
+      "AD Hardening 2028",
+      "PQC Hardening 2028",
+      "Root Cert 2028",
+      "ADCS Management Tools 2028",
+      "_PQC LDAPS 2028"
+    ],
+    "NDTName": "ndt01.corp.dev",
+    "NDTIP": "10.0.3.16",
+    "DomainDNSName": "ad28.corp",
+    "DomainNetBiosName": "AD28",
+    "DomainLevel": 10,
+    "ForestLevel": 10,
+    "SafeModeAdminPwd": "@AdminPassword",
+    "Forwarders": "8.8.8.8",
+    "ConditionalForwarders": "corp.dev=10.0.3.11",
+    "CdpHost": "crl.pkilab28.corp",
+    "CdpIP": "10.0.1.112",
+    "KerberosEncTypes": "AES256",
+    "LdapChannelBinding": "2",
+    "MLDSAParameterSet": "87"
+  },
+  "00:15:5D:28:28:03": {
+    "OS": "WIN2025DCG",
+    "Computername": "ECA28",
+    "IPAddress": "10.0.1.112/24",
+    "AdminPassword": "Qantas-717",
+    "DefaultGateway": "10.0.1.1",
+    "DNSServers": "10.0.1.110",
+    "JoinDomain": "WORKGROUP",
+    "Sections": {
+      "Locale": "Sweden"
+    },
+    "PostPEScript": [
+      "PKI2028 Hosts"
+    ],
+    "DeploymentGroups": [
+      "General Settings",
+      "PQC Hardening 2028",
+      "ECA Roles 2028",
+      "AD Join 2028",
+      "ECA Setup 2028"
+    ],
+    "NDTName": "ndt01.corp.dev",
+    "NDTIP": "10.0.3.16",
+    "DomainDNSName": "ad28.corp",
+    "DomainNetBiosName": "AD28",
+    "DCName": "DC28",
+    "DCAdminPwd": "Qantas-717",
+    "CACommonName": "PKI2028-MLDSA87-Issuing",
+    "MLDSAParameterSet": "87",
+    "TemplateMLDSAParameterSet": "87",
+    "CdpHost": "crl.pkilab28.corp",
+    "RootCAName": "ROOTCA28",
+    "RootCAIP": "10.0.1.111",
+    "RootCAAdminPwd": "Qantas-707"
+  }
+}

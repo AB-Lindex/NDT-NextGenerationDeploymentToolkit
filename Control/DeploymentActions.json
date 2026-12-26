@@ -272,5 +272,131 @@
     "Script": "\\Applications\\WinRMPS7\\install.ps1",
     "Description": "Enable PS7 remoting endpoints (PS7, PowerShell.7) and WinRM HTTPS on TCP/5986 with a certificate from the internal PKI (CertTemplate from the machine block)",
     "Parameters": ["CertTemplate"]
+  },
+  "PKI2028 Fix Hosts": {
+    "Script": "\\Applications\\PKI2028\\Fix-Hosts.ps1",
+    "Description": "PKI2028: hosts entry for the deploy server in the applied image (PostPEScript group, WinPE)",
+    "Parameters": ["NDTName", "NDTIP"]
+  },
+  "Root CA Roles and Features 2028": {
+    "Script": "\\Applications\\PKI2028\\RootCA\\InstallRolesFeatures.ps1",
+    "Description": "PKI2028: install the CA role on the ML-DSA root CA (checks ML-DSA support first)",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false
+  },
+  "Configure Root CA 2028": {
+    "Script": "\\Applications\\PKI2028\\RootCA\\ConfigureRootCA.ps1",
+    "Description": "PKI2028: standalone ML-DSA root CA, HTTP CDP/AIA, CRL, WinRM for the issuing CA request",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["CACommonName", "MLDSAParameterSet", "CdpHost", "IssuingCAIP"]
+  },
+  "Copy Root Cert to DC 2028": {
+    "Script": "\\Applications\\PKI2028\\RootCA\\CopyRootCertToDC.ps1",
+    "Description": "PKI2028: copy the root certificate and CRL to the DC's CertEnroll$ share (waits for the DC)",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["DCName", "DomainDNSName", "DomainNetBiosName", "DCAdminPwd"]
+  },
+  "Schannel PQC 2028": {
+    "Script": "\\Applications\\PKI2028\\Common\\Set-SchannelPQC.ps1",
+    "Description": "PKI2028: hybrid ML-KEM TLS groups first, TLS 1.3 suites, TLS 1.0/1.1 server off (machine-wide, policy aware)",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["TlsGroups"]
+  },
+  "SMB Hardening 2028": {
+    "Script": "\\Applications\\PKI2028\\Common\\Set-SmbHardening.ps1",
+    "Description": "PKI2028: SMB signing required, encryption required with AES-256",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false
+  },
+  "Install ADDS 2028": {
+    "Script": "\\Applications\\PKI2028\\ADDS\\InstallRolesFeatures.ps1",
+    "Description": "PKI2028: AD DS, DNS and DHCP roles (DHCP not configured)",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false
+  },
+  "Configure ADDS 2028": {
+    "Script": "\\Applications\\PKI2028\\ADDS\\ADDSConfigure.ps1",
+    "Description": "PKI2028: create the forest",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["DomainDNSName", "DomainNetBiosName", "DomainLevel", "ForestLevel", "SafeModeAdminPwd"]
+  },
+  "Configure DNS 2028": {
+    "Script": "\\Applications\\PKI2028\\ADDS\\DNSSettings.ps1",
+    "Description": "PKI2028: forwarders, conditional forwarders and the CDP/AIA host record",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["Forwarders", "ConditionalForwarders", "CdpHost", "CdpIP"]
+  },
+  "Root Cert Share 2028": {
+    "Script": "\\Applications\\PKI2028\\ADDS\\InstallRootCert.ps1",
+    "Description": "PKI2028: CertEnroll$ hand-over share, wait for the root certificate, trust it and publish it to AD",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false
+  },
+  "ADCS Management Tools 2028": {
+    "Script": "\\Applications\\PKI2028\\ADDS\\ADCS-mgmt.ps1",
+    "Description": "PKI2028: AD CS management tools",
+    "PowerShell": "powershell5"
+  },
+  "Install PSPKI 2028": {
+    "Script": "\\Applications\\PKI2028\\PSPKI\\install.ps1",
+    "Description": "PKI2028: PSPKI module (admin tool, from PSGallery)",
+    "PowerShell": "powershell5"
+  },
+  "AD Hardening 2028": {
+    "Script": "\\Applications\\PKI2028\\ADDS\\Set-ADHardening.ps1",
+    "Description": "PKI2028: GPOs for Kerberos AES-256 only, LDAP signing + channel binding, certificate autoenrollment",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["KerberosEncTypes", "LdapChannelBinding"]
+  },
+  "PQC LDAPS Certificate 2028": {
+    "Script": "\\Applications\\PKI2028\\ADDS\\Enroll-LDAPSCertificate.ps1",
+    "Description": "PKI2028 opt-in: ML-DSA LDAPS certificate for the DC (Server 2028 only, probes Schannel first)",
+    "PowerShell": "powershell5",
+    "Parameters": ["MLDSAParameterSet"]
+  },
+  "ADCS Enterprise Roles and Features 2028": {
+    "Script": "\\Applications\\PKI2028\\Enterprise CA\\install Roles and Features.ps1",
+    "Description": "PKI2028: CA role and IIS for the issuing CA (checks ML-DSA support first)",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false
+  },
+  "Join AD 2028": {
+    "Script": "\\Applications\\PKI2028\\Enterprise CA\\Join-AD.ps1",
+    "Description": "PKI2028: join the domain once the DC and the root CA are ready",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["DomainDNSName", "DomainNetBiosName", "DCName", "DCAdminPwd"]
+  },
+  "ADLogon-AD28": {
+    "Type": "AutoLogon",
+    "Builtin": true,
+    "Description": "Configure automatic logon (PKI2028 domain administrator)"
+  },
+  "Setup PKI IIS and Share 2028": {
+    "Script": "\\Applications\\PKI2028\\Enterprise CA\\install IIS and CRL.ps1",
+    "Description": "PKI2028: CDP/AIA folder, share and IIS virtual directory on the issuing CA",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["DCName", "DomainDNSName"]
+  },
+  "PKI Enterprise Setup 2028": {
+    "Script": "\\Applications\\PKI2028\\Enterprise CA\\install-ECA.ps1",
+    "Description": "PKI2028: ML-DSA enterprise issuing CA, certificate from the root CA over WinRM",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["CACommonName", "MLDSAParameterSet", "CdpHost", "RootCAName", "RootCAIP", "RootCAAdminPwd"]
+  },
+  "Create PQC Templates 2028": {
+    "Script": "\\Applications\\PKI2028\\Enterprise CA\\Create-PQCTemplates.ps1",
+    "Description": "PKI2028: create and publish the ML-DSA certificate templates (run on the issuing CA)",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": ["TemplateMLDSAParameterSet"]
   }
 }

@@ -54,6 +54,10 @@
     "Username": "AD01\\Administrator",
     "Password": "Qantas-717"
   },
+  "ADLogon-AD28": {
+    "Username": "AD28\\Administrator",
+    "Password": "Qantas-717"
+  },
   "DeployDC01": {
     "Share": "\\\\dc01.corp.dev\\Deploy2026",
     "Username": "Corp\\Deploy2026",

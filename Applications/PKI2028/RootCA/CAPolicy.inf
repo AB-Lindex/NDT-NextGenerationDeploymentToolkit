@@ -1,0 +1,22 @@
+; CAPolicy.inf for the PKI2028 ML-DSA standalone root CA.
+; Copied to C:\Windows by ConfigureRootCA.ps1 before the CA is installed.
+; - No AlternateSignatureAlgorithm: that is the RSA-PSS switch; ML-DSA has its own signature format.
+; - The root certificate itself carries no CDP/AIA (a self-signed root is trusted directly);
+;   ConfigureRootCA.ps1 sets the HTTP CDP/AIA that go into the certificates the root issues.
+; - PathLength=1: the root may sign one tier of CAs (the issuing CA), which can sign end entities only.
+
+[Version]
+Signature="$Windows NT$"
+
+[BasicConstraintsExtension]
+PathLength=1
+Critical=Yes
+
+[CRLDistributionPoint]
+Empty=True
+
+[AuthorityInformationAccess]
+Empty=True
+
+[Certsrv_Server]
+LoadDefaultTemplates=0

@@ -1,0 +1,16 @@
+; CAPolicy.inf for the PKI2028 ML-DSA enterprise issuing (subordinate) CA.
+; Copied to C:\Windows by install-ECA.ps1 before the CA is installed.
+; - LoadDefaultTemplates=0: the built-in (RSA, legacy CSP) templates are not published; this CA only
+;   issues the ML-DSA templates from Create-PQCTemplates.ps1.
+; - PathLength=0: this CA signs end-entity certificates only, no further CAs.
+; - No AlternateSignatureAlgorithm (RSA-PSS switch).
+
+[Version]
+Signature="$Windows NT$"
+
+[BasicConstraintsExtension]
+PathLength=0
+Critical=Yes
+
+[Certsrv_Server]
+LoadDefaultTemplates=0

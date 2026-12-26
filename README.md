@@ -251,7 +251,7 @@ Deploy2026/
 │   └── boot2026-uefi.iso         # UEFI-only, no-prompt boot ISO (Gen 2)
 ├── Control/
 │   ├── CustomSettings.json       # Per-machine config (keyed by MAC address only)
-│   ├── Projects/                 # Optional extra MAC files, any depth (sql.json and pki.json show that several files work; never overwritten by Update-NDT)
+│   ├── Projects/                 # Optional extra MAC files, any depth (sql.json, pki.json and pki2028.json show that several files work; never overwritten by Update-NDT)
 │   ├── Sections.json             # Shared named sections (locale, network, AD, deploy creds)
 │   ├── DeploymentGroups.json     # Named groups of ordered steps referencing DeploymentActions.json keys
 │   ├── DeploymentActions.json    # Action definitions: scripts, Reboot, AutoLogon, etc.
@@ -342,7 +342,7 @@ Control/
 - The effective machine set is `CustomSettings.json` plus every `Projects/**/*.json`. Only MAC-shaped keys count (case-insensitive, normalised to upper case); other keys (e.g. `"_Project": "..."`) are ignored. Empty files are skipped; a missing `Projects` folder adds nothing.
 - **A MAC defined more than once (in the same or different files) aborts deployment**, as does an invalid JSON file. Both are reported in WinPE before the disk is touched, and `Test-NDTDeployment` flags them. Because uniqueness is checked across the whole set, one bad file blocks every deployment on the share until fixed.
 - To park a machine, set `"Install": "NO"` in its block.
-- `Control/Projects` ships two example files, `sql.json` and `pki.json`, to show that machines can be split across several JSON files (the `.gitignore` tracks `Projects/*.json`). They are merged like any other project file, so a MAC duplicated in your own entries is a hard error; delete or replace them for your site. `Update-NDT` never removes or overwrites anything in the folder.
+- `Control/Projects` ships example files, `sql.json`, `pki.json` and `pki2028.json`, to show that machines can be split across several JSON files (the `.gitignore` tracks `Projects/*.json`). They are merged like any other project file, so a MAC duplicated in your own entries is a hard error; delete or replace them for your site. `Update-NDT` never removes or overwrites anything in the folder.
 - `Get-NDTComputer` returns a `SourceFile` property (relative to `Control`); `Add-NDTComputer -File <name>` writes to `Control\Projects\<name>.json`; `Set-`/`Remove-NDTComputer` write back to whichever file holds the MAC (removing the last MAC leaves `{}`, the file is never deleted).
 - `AdminPassword` lives in each MAC block, so it ends up in every project file - same share ACL, but more places to clean up.
 - Only MAC blocks are split this way; `Sections.json`, `DeploymentGroups.json` and `DeploymentActions.json` stay single files.
@@ -446,7 +446,7 @@ Connection settings live in a section of `Sections.json` (default name `NDTSql`;
 
 ## Applications
 
-`Applications\` holds generic installers (PowerShell scripts) that deployment groups reference through `DeploymentActions.json`, for example ADK, PowerShell 7, PSGallery/NuGet, VMware Tools, WDS, IIS, Windows Update, SQL Server 2025 (including Always On), PKI (root CA, enterprise CA, PSPKI), ADDS, iPXE and the `Pause` step. Site-specific installers go in `Applications2026\`, which is not checked in.
+`Applications\` holds generic installers (PowerShell scripts) that deployment groups reference through `DeploymentActions.json`, for example ADK, PowerShell 7, PSGallery/NuGet, VMware Tools, WDS, IIS, Windows Update, SQL Server 2025 (including Always On), PKI (root CA, enterprise CA, PSPKI), a post-quantum PKI and AD DS lab (PKI2028), ADDS, iPXE and the `Pause` step. Site-specific installers go in `Applications2026\`, which is not checked in.
 
 A `Script` action runs `.ps1` with PowerShell 7 by default, `"PowerShell": "powershell5"` for PowerShell 5.1, or `.cmd`/`.bat` with cmd.exe. `"PowerShell": "powershell5-conhost"` (or `"pwsh-conhost"` for PowerShell 7) starts the host in its own `conhost.exe` console window instead of the shared Windows Terminal console, for steps that run sysprep (generalize removes the Windows Terminal package, which kills the processes attached to its console); output is still logged to `install-NDT.ps1`'s log and the exit code is passed back, but `Parameters` values must be simple values or arrays. `Parameters` names keys to pull from the machine's effective settings.
 
@@ -471,6 +471,31 @@ Run it after the PowerShell 7 install step and after the domain join/rename so t
 In `DeploymentActions.json` the working key is `Parameters` (both names; only keys present in the machine's settings are passed). The keys `Parameters1`..`Parameters3` are ignored by the engine and only document the valid combinations: 1 = none (self-signed, 5985 + 5986), 2 = `CertTemplate` (CA certificate), 3 = `SkipHttps` (HTTP 5985 only).
 
 `Applications\PKI\Enterprise CA\Create-WinRMTemplate.ps1` (action `Create WinRM Template`) creates and publishes that template. Run it on the enterprise CA as an Enterprise Admin. The template builds subject and DNS name from Active Directory (never supplied in the request, so a server can only get a certificate for its own name), allows Server Authentication only, uses a non-exportable RSA 2048 key and 2-year validity (`-ValidityYears`, 1-5), and grants Read + Enroll only to `Domain Computers` (`-EnrollGroup`). It is idempotent: an existing template is left unchanged.
+
+**Post-quantum PKI and AD DS lab** (`Applications\PKI2028`, example machines in `Control\Projects\pki2028.json`, actions and groups ending in `2028`): a standalone root CA and an enterprise issuing CA that both sign with ML-DSA-87 (`ML-DSA:87#Microsoft Software Key Storage Provider`, hash `NoHash`), plus the domain controller of a new forest. An existing CA cannot be moved to ML-DSA and Microsoft recommends a parallel hierarchy; `Applications\PKI` stays the classical (RSA) one.
+
+- **Requirements:** Windows Server 2025 with KB5087539 (build 26100.32860) or later for ML-DSA CAs and KB5099536 (26100.33158) for hybrid ML-KEM TLS, or Windows Server 2028 (preview). Each script that needs one of them checks the build first and stops without changing anything.
+- **What is post-quantum where:**
+
+  | Area | Setting |
+  |---|---|
+  | CA certificates, CRLs, issued certificates | ML-DSA signatures; `MLDSAParameterSet` (CAs) and `TemplateMLDSAParameterSet` (templates): 44, 65 or 87, default 87 |
+  | TLS key exchange (LDAPS, RDP, WinRM HTTPS, IIS) | Hybrid ML-KEM first: `x25519_mlkem768`, `secp384r1_mlkem1024`, then `curve25519`, `NistP384`, `NistP256` (`TlsGroups`); TLS 1.3 AEAD suites; TLS 1.0/1.1 refused inbound |
+  | Kerberos | AES-256 only (`KerberosEncTypes`, GPO `PKI2028 Domain Security`) |
+  | LDAP | Signing required, channel binding always (`LdapChannelBinding`, GPO `PKI2028 Domain Controller Security`) |
+  | SMB | Signing required; server encryption required with AES-256 only |
+  | TLS authentication with ML-DSA certificates | Only Windows Server 2028 with TLS 1.3 at both ends |
+
+- **ML-DSA certificates and TLS:** on Server 2025, Schannel refuses an ML-DSA server certificate, and as a client it rejects any server certificate signed by an ML-DSA CA (TLS 1.2 and 1.3). Server 2028 accepts both over TLS 1.3. Browsers and non-Windows clients cannot validate an ML-DSA chain at all. So the TLS templates exist but nothing enrolls them automatically, and the classical lab remains the source of TLS certificates for mixed clients.
+- **Machines** (deploy all three at the same time; every reboot happens before a hand-off point):
+  - Root CA (workgroup): `General Settings`, `PQC Hardening 2028`, `RootCA 2028`. Installs the root (no CDP/AIA in its own certificate, HTTP CDP/AIA via `CdpHost` in what it issues, yearly CRL, no delta CRL, full CA auditing) and copies the root certificate and CRL to the DC's `CertEnroll$` share (waits for the DC). Keep it running until the issuing CA has its certificate: the issuing CA submits its request over WinRM (TCP/5985, firewall limited to `IssuingCAIP`, the root's local Administrator) and it is issued there through the CA's own COM interfaces (`ICertRequest`/`ICertAdmin`), so the root needs neither PSPKI nor internet access.
+  - Domain controller: `ADDS 2028`, `ADDSFinished`, `DNS 2028` (forwarders, conditional forwarders, A record for `CdpHost`), `AD Hardening 2028`, `PQC Hardening 2028`, `Root Cert 2028` (Administrators-only `CertEnroll$` share; trusts the root and publishes it to AD), `ADCS Management Tools 2028`. DHCP is installed but not configured (`ADDS\DHCPSettings.ps1` is kept for that).
+  - Issuing CA: `PQC Hardening 2028`, `ECA Roles 2028`, `AD Join 2028` (waits for the DC and the root certificate, then AutoLogon `ADLogon-AD28` from `Sections.json`), `ECA Setup 2028` (`/CertEnroll` over plain HTTP in IIS, the ML-DSA issuing CA without the default RSA templates, the ML-DSA templates).
+  - All three use the `PKI2028 Hosts` PostPEScript group, which writes the deploy server (`NDTName`, `NDTIP`) into the hosts file of the applied image, because the lab DNS cannot resolve it before its conditional forwarder exists.
+- **Templates** (`Create-PQCTemplates.ps1`; Key Storage Provider, purpose Signature, key usage Digital Signature only, private key not exportable): `PQC-Computer` (client authentication, autoenrolled by domain computers through the `AEPolicy` value of the domain GPO), `PQC-WinRM`, `PQC-WebServer`, `PQC-CodeSigning` and `PQC-DomainController`. Microsoft documents the console settings for ML-DSA templates but not the raw AD attributes; the script stores the algorithm as `ML-DSA:<set>`, the name `certreq` and the console use. After the first run, open one template in `certtmpl.msc` and check the Cryptography tab (Key Storage Provider, ML-DSA, request hash NoHash).
+- **Opt-in ML-DSA LDAPS:** remove the underscore from `_PQC LDAPS 2028` in the domain controller's block. The step first runs a loopback TLS 1.3 handshake with a throwaway ML-DSA certificate; only if Schannel passes (Server 2028) does it enroll `PQC-DomainController`, reload the LDAPS certificate and check port 636. Elsewhere it stops without enrolling, and LDAP on port 389 is unaffected.
+- **Server 2028 Server Core** sets the TLS group order by policy (secure by default). `Set-SchannelPQC.ps1` then only reports the policy value and warns when it offers no ML-KEM group; it does not fight the policy.
+- The example MACs are placeholders. On an existing share, copy the `2028` entries of `DeploymentActions.json` and `DeploymentGroups.json`, and the `ADLogon-AD28` section of `Sections.json`, by hand: `Update-NDT` adds new files such as `pki2028.json` but never changes existing control files.
 
 **IIS remote management** (`Applications\IIS 2025\IIS - Remote Management.ps1`, action `IIS Remote Management`, runs under PowerShell 5.1): installs `Web-Server` and `Web-Mgmt-Service` if missing, enables the Web Management Service (WMSvc) for remote connections with Windows credentials only on TCP/8172, binds a certificate with CN = FQDN (reuses a valid one, e.g. from the WinRM step, otherwise creates a self-signed one valid 5 years), sets WMSvc to Automatic and adds the firewall rule `NDT IIS Remote Management (TCP-In)`. Idempotent: WMSvc is only restarted when its configuration changed. Run it after the domain join/rename so the certificate carries the final FQDN. Connect from IIS Manager (on a client: *IIS Manager for Remote Administration*) with *Connect to a Server* -> `<fqdn>:8172` and accept the self-signed certificate on first use.
 
