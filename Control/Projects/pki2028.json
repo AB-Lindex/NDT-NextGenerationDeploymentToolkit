@@ -1,5 +1,7 @@
 {
   "_Project": "PKI2028: post-quantum (ML-DSA-87) PKI and AD DS lab - Applications\\PKI2028. The MACs are placeholders: replace them with the real VM MACs.",
+  "_Note1": "The 28 in PKI2028 and in the names (ROOTCA28, DC28, ECA28, ad28.corp) refers to Windows Server 2028, but the lab is PQC for Windows Server 2025 as well, as far as 2025 allows: ",
+  "_Note2": "ML-DSA CAs need KB5087539, hybrid ML-KEM TLS needs KB5099536. Only ML-DSA certificates in TLS (e.g. the opt-in PQC LDAPS) need Server 2028. Set OS to a 2025 or a 2028 key (e.g. WIN2028DCG).",
   "00:15:5D:28:28:01": {
     "OS": "WIN2025DCG",
     "Computername": "ROOTCA28",
