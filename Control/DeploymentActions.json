@@ -331,6 +331,28 @@
     "ContinueOnError": false,
     "Parameters": ["Forwarders", "ConditionalForwarders", "CdpHost", "CdpIP"]
   },
+  "Configure DHCP 2028": {
+    "Script": "\\Applications\\PKI2028\\ADDS\\DHCPSettings.ps1",
+    "Description": "PKI2028: authorize DHCP in AD, scope and PXE options (one DHCP server per subnet)",
+    "PowerShell": "powershell5",
+    "ContinueOnError": false,
+    "Parameters": [
+      "Computername",
+      "DomainDNSName",
+      "DHCPServerIP",
+      "BootServerIp",
+      "BootFile",
+      "DHCPScopes0Name",
+      "DHCPScopes0StartIP",
+      "DHCPScopes0EndIP",
+      "DHCPScopes0SubnetMask",
+      "DHCPScopes0IP",
+      "DHCPScopes0OptionDNSDomainName",
+      "DHCPScopes0OptionDNSServer",
+      "DHCPScopes0OptionLease",
+      "DHCPScopes0OptionRouter"
+    ]
+  },
   "Root Cert Share 2028": {
     "Script": "\\Applications\\PKI2028\\ADDS\\InstallRootCert.ps1",
     "Description": "PKI2028: CertEnroll$ hand-over share, wait for the root certificate, trust it and publish it to AD",

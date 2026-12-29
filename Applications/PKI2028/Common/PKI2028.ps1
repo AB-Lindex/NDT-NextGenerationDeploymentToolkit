@@ -159,6 +159,34 @@ function Get-PkiCaConfig {
     $null
 }
 
+function Start-PkiCaService {
+    <#
+        (Re)starts CertSvc and waits until the CA answers on its admin interface (certutil -pingadmin).
+        The service reports Running before the CA's RPC interface is up, so certutil -crl right after a
+        start fails with 0x800706ba (RPC server unavailable). When CertSvc stops again by itself - often
+        because the revocation status of the CA's own chain cannot be checked (CDP unreachable) - the
+        last CertificationAuthority events are put into the error.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([int]$TimeoutMinutes = 3)
+    if (-not $PSCmdlet.ShouldProcess('CertSvc', 'Restart and wait for the CA')) { return }
+    $started = Get-Date
+    Set-Service -Name CertSvc -StartupType Automatic
+    Restart-Service -Name CertSvc
+    $ready = Wait-PkiCondition -Activity 'the CA to answer (certutil -pingadmin)' -TimeoutMinutes $TimeoutMinutes -IntervalSeconds 3 -Condition {
+        if ((Get-Service CertSvc).Status -ne 'Running') { return $false }
+        (Invoke-PkiNative 'certutil.exe' @('-pingadmin')).ExitCode -eq 0
+    }
+    if ($ready) {
+        Write-PkiLog "CA is up and answering ($([int]((Get-Date) - $started).TotalSeconds) s after the restart)"
+        return
+    }
+    $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-CertificationAuthority'; StartTime = $started } -MaxEvents 5 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Level -le 3 } | ForEach-Object { "event $($_.Id): $(($_.Message -split "`r?`n")[0])" })
+    $state = (Get-Service CertSvc).Status
+    throw "The CA did not come up within $TimeoutMinutes minutes (CertSvc $state). $(if ($events) { $events -join ' | ' } else { 'No CertificationAuthority error events.' })"
+}
+
 function Get-PkiSelfSignedCertificate {
     # The self-signed (root) certificates among the .crt files in a folder.
     param([Parameter(Mandatory)][string]$Folder)

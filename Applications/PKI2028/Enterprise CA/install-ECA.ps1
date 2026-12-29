@@ -181,11 +181,7 @@ try {
     }
 
     # 5. Start the CA, publish the CRL and the CA certificate
-    Set-Service -Name CertSvc -StartupType Automatic
-    Restart-Service -Name CertSvc
-    if (-not (Wait-PkiCondition -Activity 'CertSvc running' -TimeoutMinutes 3 -IntervalSeconds 2 -Condition { (Get-Service CertSvc).Status -eq 'Running' })) {
-        throw 'CertSvc did not start.'
-    }
+    Start-PkiCaService
     $r = Invoke-PkiNative 'certutil.exe' @('-crl')
     if ($r.ExitCode -ne 0) { throw "certutil -crl failed: $($r.Text)" }
     $certEnroll = Join-Path $env:SystemRoot 'System32\CertSrv\CertEnroll'

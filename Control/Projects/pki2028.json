@@ -51,6 +51,7 @@
       "ADDS 2028",
       "ADDSFinished",
       "DNS 2028",
+      "DHCPServer 2028",
       "AD Hardening 2028",
       "PQC Hardening 2028",
       "Root Cert 2028",
@@ -70,7 +71,19 @@
     "CdpIP": "10.0.1.112",
     "KerberosEncTypes": "AES256",
     "LdapChannelBinding": "2",
-    "MLDSAParameterSet": "87"
+    "MLDSAParameterSet": "87",
+    "DHCPServerIP": "10.0.1.110",
+    "BootServerIp": "10.0.3.16",
+    "BootFile": "boot\\x86\\wdsnbp.com",
+    "DHCPScopes0Name": "PKI2028",
+    "DHCPScopes0StartIP": "10.0.1.40",
+    "DHCPScopes0EndIP": "10.0.1.60",
+    "DHCPScopes0SubnetMask": "255.255.255.0",
+    "DHCPScopes0IP": "10.0.1.0",
+    "DHCPScopes0OptionDNSDomainName": "ad28.corp",
+    "DHCPScopes0OptionDNSServer": "10.0.1.110",
+    "DHCPScopes0OptionLease": 86400,
+    "DHCPScopes0OptionRouter": "10.0.1.1"
   },
   "00:15:5D:28:28:03": {
     "OS": "WIN2025DCG",

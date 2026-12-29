@@ -32,11 +32,15 @@
     ML-DSA parameter set of the issued (leaf) certificates: 44, 65 or 87. Default 87.
 .PARAMETER ValidityYears
     Certificate validity in years, 1-2. Default 1.
+.PARAMETER PublishTimeoutMinutes
+    How long to keep retrying the publication on the CA. A new template becomes visible to the CA only
+    after a delay (about two minutes observed). Default 10.
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('44', '65', '87')][string]$TemplateMLDSAParameterSet = '87',
-    [ValidateRange(1, 2)][int]$ValidityYears = 1
+    [ValidateRange(1, 2)][int]$ValidityYears = 1,
+    [ValidateRange(1, 60)][int]$PublishTimeoutMinutes = 10
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,10 +85,10 @@ function New-PqcTemplate {
         $templateOid = "$ForestOid.$part1.$part2"
     } while ($usedOids -contains $templateOid)
     $oidObject = $OidEntry.Create('msPKI-Enterprise-Oid', ('CN={0}.{1}' -f $part2, ([guid]::NewGuid().ToString('N').ToUpper())))
-    $oidObject.Put('msPKI-Cert-Template-OID', $templateOid)
-    $oidObject.Put('flags', 1)
-    $oidObject.Put('displayName', $Definition.DisplayName)
-    $oidObject.SetInfo()
+    $null = $oidObject.Put('msPKI-Cert-Template-OID', $templateOid)
+    $null = $oidObject.Put('flags', 1)
+    $null = $oidObject.Put('displayName', $Definition.DisplayName)
+    $null = $oidObject.SetInfo()
 
     $expiration = [BitConverter]::GetBytes([int64](-($ValidityYears * 365 * 24 * 3600 * 10000000L)))
     $overlap = [BitConverter]::GetBytes([int64](-(42 * 24 * 3600 * 10000000L)))
@@ -92,28 +96,28 @@ function New-PqcTemplate {
     $cng = 'msPKI-Asymmetric-Algorithm`PZPWSTR`{0}`msPKI-Hash-Algorithm`PZPWSTR`NoHash`msPKI-Key-Usage`DWORD`2`msPKI-Symmetric-Algorithm`PZPWSTR`3DES`msPKI-Symmetric-Key-Length`DWORD`168`' -f $MLDSA.Algorithm
 
     $template = $TemplatesEntry.Create('pKICertificateTemplate', "CN=$name")
-    $template.Put('displayName', $Definition.DisplayName)
-    $template.Put('flags', $Definition.Flags)
-    $template.Put('revision', 100)
-    $template.Put('msPKI-Template-Schema-Version', 3)
-    $template.Put('msPKI-Template-Minor-Revision', 0)
-    $template.Put('msPKI-Cert-Template-OID', $templateOid)
-    $template.Put('msPKI-Certificate-Name-Flag', $Definition.NameFlag)
-    $template.Put('msPKI-Enrollment-Flag', $Definition.EnrollmentFlag)
-    $template.Put('msPKI-Private-Key-Flag', 0x02020000)        # compatibility CA 2008 / client Vista; not exportable
-    $template.Put('msPKI-Minimal-Key-Size', $MLDSA.KeyLength)
-    $template.Put('msPKI-RA-Signature', 0)
-    $template.Put('msPKI-RA-Application-Policies', $cng)
-    $template.Put('pKIDefaultKeySpec', 2)                      # AT_SIGNATURE (purpose: Signature)
-    $template.Put('pKIDefaultCSPs', '1,Microsoft Software Key Storage Provider')
-    $template.Put('pKIKeyUsage', [byte[]](0x80, 0x00))         # digital signature only
-    $template.Put('pKIMaxIssuingDepth', 0)
-    $template.Put('pKIExpirationPeriod', [byte[]]$expiration)
-    $template.Put('pKIOverlapPeriod', [byte[]]$overlap)
-    $template.Put('pKICriticalExtensions', '2.5.29.15')
-    $template.PutEx(2, 'pKIExtendedKeyUsage', [object[]]$Definition.EKU)
-    $template.PutEx(2, 'msPKI-Certificate-Application-Policy', [object[]]$Definition.EKU)
-    $template.SetInfo()
+    $null = $template.Put('displayName', $Definition.DisplayName)
+    $null = $template.Put('flags', $Definition.Flags)
+    $null = $template.Put('revision', 100)
+    $null = $template.Put('msPKI-Template-Schema-Version', 3)
+    $null = $template.Put('msPKI-Template-Minor-Revision', 0)
+    $null = $template.Put('msPKI-Cert-Template-OID', $templateOid)
+    $null = $template.Put('msPKI-Certificate-Name-Flag', $Definition.NameFlag)
+    $null = $template.Put('msPKI-Enrollment-Flag', $Definition.EnrollmentFlag)
+    $null = $template.Put('msPKI-Private-Key-Flag', 0x02020000)        # compatibility CA 2008 / client Vista; not exportable
+    $null = $template.Put('msPKI-Minimal-Key-Size', $MLDSA.KeyLength)
+    $null = $template.Put('msPKI-RA-Signature', 0)
+    $null = $template.Put('msPKI-RA-Application-Policies', $cng)
+    $null = $template.Put('pKIDefaultKeySpec', 2)                      # AT_SIGNATURE (purpose: Signature)
+    $null = $template.Put('pKIDefaultCSPs', '1,Microsoft Software Key Storage Provider')
+    $null = $template.Put('pKIKeyUsage', [byte[]](0x80, 0x00))         # digital signature only
+    $null = $template.Put('pKIMaxIssuingDepth', 0)
+    $null = $template.Put('pKIExpirationPeriod', [byte[]]$expiration)
+    $null = $template.Put('pKIOverlapPeriod', [byte[]]$overlap)
+    $null = $template.Put('pKICriticalExtensions', '2.5.29.15')
+    $null = $template.PutEx(2, 'pKIExtendedKeyUsage', [object[]]$Definition.EKU)
+    $null = $template.PutEx(2, 'msPKI-Certificate-Application-Policy', [object[]]$Definition.EKU)
+    $null = $template.SetInfo()
 
     $template = [ADSI]"LDAP://CN=$name,$TemplatesDN"
     $security = $template.psbase.ObjectSecurity
@@ -178,21 +182,38 @@ try {
         Write-PkiLog "Created $($d.Name) ($($d.DisplayName)), OID $oid"
     }
 
-    # Publish on this CA; a fresh template may need AD replication first, so retry a few times
-    $failed = @()
-    foreach ($d in $definitions) {
-        $published = $false
-        for ($attempt = 1; $attempt -le 4 -and -not $published; $attempt++) {
-            $current = (Invoke-PkiNative 'certutil.exe' @('-CATemplates')).Text
-            if ($current -match "(?m)^$([regex]::Escape($d.Name))\s*:") { $published = $true; break }
-            $r = Invoke-PkiNative 'certutil.exe' @('-SetCATemplates', "+$($d.Name)")
-            if ($r.ExitCode -eq 0) { $published = $true; break }
-            Write-PkiLog "Publish $($d.Name) attempt $attempt failed (exit $($r.ExitCode)); waiting for AD replication..."
-            Start-Sleep -Seconds 15
+    # Publish on this CA. A new template only becomes visible to the CA after a delay (about two minutes
+    # observed; until then certutil -SetCATemplates returns 0x80070490 ERROR_NOT_FOUND), so retry the
+    # templates that are not published yet within one shared deadline.
+    $pending = New-Object System.Collections.Generic.List[string]
+    foreach ($d in $definitions) { $pending.Add($d.Name) }
+    $deadline = (Get-Date).AddMinutes($PublishTimeoutMinutes)
+    $nextReport = (Get-Date).AddSeconds(30)
+    $lastCode = 0
+    while ($pending.Count -gt 0) {
+        $current = (Invoke-PkiNative 'certutil.exe' @('-CATemplates')).Text
+        foreach ($name in @($pending)) {
+            $ok = $current -match "(?m)^$([regex]::Escape($name))\s*:"
+            if (-not $ok) {
+                $r = Invoke-PkiNative 'certutil.exe' @('-SetCATemplates', "+$name")
+                $ok = $r.ExitCode -eq 0
+                if (-not $ok) { $lastCode = $r.ExitCode }
+            }
+            if ($ok) {
+                Write-PkiLog "Published on $config`: $name"
+                $null = $pending.Remove($name)
+            }
         }
-        if ($published) { Write-PkiLog "Published on $config`: $($d.Name)" } else { $failed += $d.Name }
+        if ($pending.Count -eq 0 -or (Get-Date) -ge $deadline) { break }
+        if ((Get-Date) -ge $nextReport) {
+            Write-PkiLog ('Not yet visible to the CA (0x{0:X8}), retrying: {1}' -f $lastCode, ($pending -join ', '))
+            $nextReport = (Get-Date).AddMinutes(1)
+        }
+        Start-Sleep -Seconds 20
     }
-    if ($failed.Count -gt 0) { throw "Could not publish: $($failed -join ', '). Run on the CA: certutil -SetCATemplates +<name>" }
+    if ($pending.Count -gt 0) {
+        throw ("Could not publish within $PublishTimeoutMinutes minutes (last error 0x{0:X8}): {1}. Run on the CA: certutil -SetCATemplates +<name>" -f $lastCode, ($pending -join ', '))
+    }
     Write-PkiLog 'Done. Verify one template in certtmpl.msc: Cryptography tab = Key Storage Provider, ML-DSA, request hash NoHash.'
     exit 0
 } catch {

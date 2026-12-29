@@ -119,10 +119,7 @@ try {
     Write-PkiLog "CRL $CRLPeriodDays days (+$CRLOverlapDays overlap), no delta CRL, issued certificates max $IssuedValidityYears years, audit all CA events"
     $null = Invoke-PkiNative 'auditpol.exe' @('/set', '/subcategory:{0CCE9221-69AE-11D9-BED3-505054503030}', '/success:enable', '/failure:enable')
 
-    Restart-Service -Name CertSvc
-    if (-not (Wait-PkiCondition -Activity 'CertSvc running' -TimeoutMinutes 2 -IntervalSeconds 2 -Condition { (Get-Service CertSvc).Status -eq 'Running' })) {
-        throw 'CertSvc did not start.'
-    }
+    Start-PkiCaService
     $r = Invoke-PkiNative 'certutil.exe' @('-crl')
     if ($r.ExitCode -ne 0) { throw "certutil -crl failed: $($r.Text)" }
     $published = Wait-PkiCondition -Activity 'root certificate and CRL in CertEnroll' -TimeoutMinutes 2 -IntervalSeconds 2 -Condition {

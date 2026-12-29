@@ -371,6 +371,12 @@
        "Reference": "Configure DNS 2028"
      }
    },
+   "DHCPServer 2028": {
+     "Step10": {
+       "Description": "Authorize DHCP, scope and PXE options",
+       "Reference": "Configure DHCP 2028"
+     }
+   },
    "AD Hardening 2028": {
      "Step10": {
        "Description": "Kerberos AES-256 only, LDAP signing and channel binding, autoenrollment",

@@ -3,8 +3,8 @@
     Installs the AD DS, DNS and DHCP roles plus management tools on the PKI2028 domain controller.
 
 .DESCRIPTION
-    DHCP is installed but not configured (no scope, no PXE options) so the lab can share a subnet with
-    another DHCP server; DHCPSettings.ps1 (action "Configure DHCP 2028") configures it when needed.
+    DHCP is configured later by DHCPSettings.ps1 (action "Configure DHCP 2028", group "DHCPServer 2028"),
+    after the forest and DNS exist.
 #>
 [CmdletBinding()]
 param()
