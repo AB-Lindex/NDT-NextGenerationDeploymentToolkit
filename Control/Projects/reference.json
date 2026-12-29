@@ -8,7 +8,8 @@
         "Locale": "Sweden"
     },
     "DeploymentGroups": [
-        "CreateReferenceImage"
+        "CreateReferenceImage",
+        "PE steps"
     ]
   },
     "02:00:01:01:00:41": {
@@ -21,7 +22,8 @@
     },
     "DeploymentGroups": [
         "MS SQL 2025 Developer Edition",
-        "CreateReferenceImage"
+        "CreateReferenceImage",
+        "PE steps"
     ]
   },
   "02:00:01:01:00:42": {
@@ -34,7 +36,8 @@
     },
     "DeploymentGroups": [
         "reference image GUI Version",
-        "CreateReferenceImage"
+        "CreateReferenceImage",
+        "PE steps"
     ]
   },
     "02:00:01:01:00:43": {
@@ -47,7 +50,8 @@
     },
     "DeploymentGroups": [
         "reference image GUI Version",
-        "CreateReferenceImage"
+        "CreateReferenceImage",
+        "PE steps"
     ]
   }
 }

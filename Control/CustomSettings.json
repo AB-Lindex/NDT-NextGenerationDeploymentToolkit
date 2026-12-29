@@ -87,7 +87,8 @@
       "RefSettings": "RefSettings"
     },
     "DeploymentGroups": [
-      "CreateReferenceImage"
+      "CreateReferenceImage",
+      "PE steps"
     ]
   }
 }

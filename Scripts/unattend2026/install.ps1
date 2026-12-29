@@ -399,7 +399,7 @@ if ($captureMode) {
     if ($refSteps -eq 0) {
         Send-PEProgress -Description 'No WinPE step found in the deployment groups' -Status 'Failed' -Percent 0
         Write-Log "DeployCapture.flag is present but no step with Phase WinPE was found in the deployment groups of $macAddress." -Level ERROR
-        Write-Log 'Nothing was captured and the disk is untouched. Add the WinPE steps (capture, move, wipe) to the group in DeploymentGroups.json on the share.' -Level ERROR
+        Write-Log 'Nothing was captured and the disk is untouched. Add the WinPE steps (capture, move, wipe) - the "PE steps" group - to the machine''s DeploymentGroups, after its preparation group.' -Level ERROR
         Read-Host 'Press Enter to exit'
         exit 1
     }

@@ -101,7 +101,9 @@
     "Step40": {
       "Description": "Reference deployment",
       "Reference": "ReferenceImage"
-    },
+    }
+  },
+  "PE steps": {
     "Step50": {
       "Description": "Capture reference image",
       "Reference": "Capture Reference Image"
