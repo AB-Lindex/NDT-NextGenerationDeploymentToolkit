@@ -125,7 +125,8 @@ An already-installed machine can enter Phase 1 without PXE. Run, elevated, from 
 3. Re-registers `RunOnce\Deploy2026` so deployment survives any intermediate reboots.
 4. Waits for a usable IPv4 address, then maps the deployment share (on the drive recorded in `settings.json`, `Z:` unless `NDTDeployDrive` says otherwise) from the credentials in `settings.json`, retrying until `<drive>\Control\CustomSettings.json` is reachable (timeout `MapTimeoutSec` in the deploy section, default 120 s). This matters on physical NICs that are slow to get a link.
 5. Installs PowerShell 7 if not already present.
-6. Launches `Install-NDT.ps1 -DeployDir <folder>` via `pwsh.exe` (PS7) as a child process.
+6. Runs `Gather2026.ps1` (PowerShell 5.1) to add an `OS` section to `settings.json`: product name, edition ID, installation type (`Server` / `Server Core` / `Client`), display version, build (`CurrentBuild.UBR`), version, architecture and product type (1 workstation, 2 domain controller, 3 server). Skipped when `settings.json` already has an `OS` section; a failure is logged as a warning and the deployment continues.
+7. Launches `Install-NDT.ps1 -DeployDir <folder>` via `pwsh.exe` (PS7) as a child process.
 
 `Install-NDT.ps1` runs under PowerShell 7 and drives all post-deployment work:
 
@@ -274,6 +275,7 @@ Deploy2026/
 │       ├── Get-IPAddress.ps1     # First usable IPv4 address (skips down/loopback/tunnel/APIPA; works in WinPE, PS 5.1 and PS 7)
 │       ├── Get-OS.ps1            # Resolves WIM path/index from OS.json (-ShareRoot, default Z:\)
 │       ├── Get-Hardware.ps1      # Physical/virtual, hypervisor, vendor, model, serial
+│       ├── Gather2026.ps1        # Full OS only: writes the OS section (name, edition, build, ...) to settings.json; -PassThru returns it
 │       ├── Invoke-NDTSql.ps1     # Parameterised SQL query over TCP with SQL authentication (WinPE PS5/PS7 and OS)
 │       ├── Get-Settings.ps1      # Generates unattend.xml from template + the machine's block
 │       ├── Import-NDTModule.ps1  # Dot-sourced by the deploy scripts: imports the NDT module from the share (install\NDT)

@@ -421,6 +421,18 @@ if (-not $pwshExe) {
     Write-Log 'PowerShell 7 already installed - skipping'
 }
 
+# Gather OS information into the OS section of settings.json (once per deployment; a failure is not fatal).
+if ($settings.PSObject.Properties['OS']) {
+    Write-Log 'OS section already in settings.json - skipping Gather2026.ps1'
+} else {
+    powershell.exe -ExecutionPolicy Bypass -File "$shareDrive\Scripts\unattend2026\Gather2026.ps1" -DeployDir $deployDir
+    if ($LASTEXITCODE -eq 0) {
+        Write-Log 'Gather2026.ps1 wrote the OS section to settings.json'
+    } else {
+        Write-Log "Gather2026.ps1 exited with code $LASTEXITCODE - continuing without the OS section" -Level WARN
+    }
+}
+
 # Run deployment steps via pwsh.exe (PowerShell 7) as a child process.
 # Using a child process instead of & means exit inside Install-NDT.ps1 terminates
 # only that child process; $LASTEXITCODE in this script reflects the exit code.
