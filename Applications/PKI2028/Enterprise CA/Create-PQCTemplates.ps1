@@ -197,8 +197,9 @@ try {
     $published = @($enrollment.Properties['certificateTemplates'] | ForEach-Object { [string]$_ })
     $missing = @($names | Where-Object { $published -notcontains $_ })
     if ($missing.Count -gt 0) {
-        $null = $enrollment.PutEx(3, 'certificateTemplates', [object[]]$missing)    # ADS_PROPERTY_APPEND
-        $null = $enrollment.SetInfo()
+        # .NET property collection + CommitChanges; ADSI PutEx(ADS_PROPERTY_APPEND) fails here with "Unspecified error"
+        foreach ($n in $missing) { $null = $enrollment.Properties['certificateTemplates'].Add([string]$n) }
+        $enrollment.psbase.CommitChanges()
         Write-PkiLog "Published on $config (AD): $($missing -join ', ')"
     } else {
         Write-PkiLog "All templates already published on $config"
