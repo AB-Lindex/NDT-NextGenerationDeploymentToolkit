@@ -33,8 +33,9 @@
 .PARAMETER ValidityYears
     Certificate validity in years, 1-2. Default 1.
 .PARAMETER PublishTimeoutMinutes
-    How long to keep retrying the publication on the CA. A new template becomes visible to the CA only
-    after a delay (about two minutes observed). Default 10.
+    How long to wait for the CA itself to list the published templates (certutil -CATemplates) after its
+    restart. Publishing writes the CA's Enrollment Services object in AD directly, which clients read;
+    a CA that is slower to list them only gives a warning. Default 10.
 #>
 [CmdletBinding()]
 param(
@@ -182,37 +183,46 @@ try {
         Write-PkiLog "Created $($d.Name) ($($d.DisplayName)), OID $oid"
     }
 
-    # Publish on this CA. A new template only becomes visible to the CA after a delay (about two minutes
-    # observed; until then certutil -SetCATemplates returns 0x80070490 ERROR_NOT_FOUND), so retry the
-    # templates that are not published yet within one shared deadline.
-    $pending = New-Object System.Collections.Generic.List[string]
-    foreach ($d in $definitions) { $pending.Add($d.Name) }
-    $deadline = (Get-Date).AddMinutes($PublishTimeoutMinutes)
-    $nextReport = (Get-Date).AddSeconds(30)
-    $lastCode = 0
-    while ($pending.Count -gt 0) {
-        $current = (Invoke-PkiNative 'certutil.exe' @('-CATemplates')).Text
-        foreach ($name in @($pending)) {
-            $ok = $current -match "(?m)^$([regex]::Escape($name))\s*:"
-            if (-not $ok) {
-                $r = Invoke-PkiNative 'certutil.exe' @('-SetCATemplates', "+$name")
-                $ok = $r.ExitCode -eq 0
-                if (-not $ok) { $lastCode = $r.ExitCode }
-            }
-            if ($ok) {
-                Write-PkiLog "Published on $config`: $name"
-                $null = $pending.Remove($name)
-            }
-        }
-        if ($pending.Count -eq 0 -or (Get-Date) -ge $deadline) { break }
-        if ((Get-Date) -ge $nextReport) {
-            Write-PkiLog ('Not yet visible to the CA (0x{0:X8}), retrying: {1}' -f $lastCode, ($pending -join ', '))
-            $nextReport = (Get-Date).AddMinutes(1)
-        }
-        Start-Sleep -Seconds 20
+    # Publish on this CA by adding the names to certificateTemplates of the CA's Enrollment Services object
+    # in AD - the attribute certutil -SetCATemplates writes. certutil itself first checks each name against
+    # the machine's template cache (HKLM\SOFTWARE\Microsoft\Cryptography\CertificateTemplateCache), which
+    # refreshes on its own schedule; for a template created moments ago it returns 0x80070490
+    # (ERROR_NOT_FOUND) until then, which can take hours.
+    $caName = $config.Split('\', 2)[1]
+    $esSearch = New-Object System.DirectoryServices.DirectorySearcher([ADSI]"LDAP://CN=Enrollment Services,$pkiPath", "(&(objectClass=pKIEnrollmentService)(cn=$caName))")
+    $esResult = $esSearch.FindOne()
+    if (-not $esResult) { throw "Enrollment Services object for '$caName' not found in CN=Enrollment Services,$pkiPath." }
+    $enrollment = [ADSI]$esResult.Path
+    $names = @($definitions | ForEach-Object { $_.Name })
+    $published = @($enrollment.Properties['certificateTemplates'] | ForEach-Object { [string]$_ })
+    $missing = @($names | Where-Object { $published -notcontains $_ })
+    if ($missing.Count -gt 0) {
+        $null = $enrollment.PutEx(3, 'certificateTemplates', [object[]]$missing)    # ADS_PROPERTY_APPEND
+        $null = $enrollment.SetInfo()
+        Write-PkiLog "Published on $config (AD): $($missing -join ', ')"
+    } else {
+        Write-PkiLog "All templates already published on $config"
     }
-    if ($pending.Count -gt 0) {
-        throw ("Could not publish within $PublishTimeoutMinutes minutes (last error 0x{0:X8}): {1}. Run on the CA: certutil -SetCATemplates +<name>" -f $lastCode, ($pending -join ', '))
+    $enrollment.psbase.RefreshCache()
+    $published = @($enrollment.Properties['certificateTemplates'] | ForEach-Object { [string]$_ })
+    $notInAD = @($names | Where-Object { $published -notcontains $_ })
+    if ($notInAD.Count -gt 0) { throw "Not in certificateTemplates of $($enrollment.Properties['distinguishedName'][0]) after the update: $($notInAD -join ', ')" }
+
+    # Let the local template cache reload from AD and the CA reload its template list
+    $cacheKey = 'HKLM:\SOFTWARE\Microsoft\Cryptography\CertificateTemplateCache'
+    foreach ($v in 'Timestamp', 'TimestampAfter') { Remove-ItemProperty -Path $cacheKey -Name $v -ErrorAction SilentlyContinue }
+    $null = Invoke-PkiNative 'certutil.exe' @('-pulse')
+    Start-PkiCaService
+
+    # The CA's own view (certutil -CATemplates). Clients read the AD attribute set above, so a lag here is only reported.
+    $listed = Wait-PkiCondition -Activity 'the CA to list the new templates (certutil -CATemplates)' -TimeoutMinutes $PublishTimeoutMinutes -IntervalSeconds 20 -Condition {
+        $text = (Invoke-PkiNative 'certutil.exe' @('-CATemplates')).Text
+        @($names | Where-Object { $text -notmatch "(?m)^$([regex]::Escape($_))\s*:" }).Count -eq 0
+    }
+    if ($listed) {
+        Write-PkiLog "The CA lists all templates: $($names -join ', ')"
+    } else {
+        Write-PkiLog "The templates are published in AD, but certutil -CATemplates does not list all of them yet after $PublishTimeoutMinutes minutes; the CA picks them up when its template cache refreshes (or restart CertSvc)." -Level WARN
     }
     Write-PkiLog 'Done. Verify one template in certtmpl.msc: Cryptography tab = Key Storage Provider, ML-DSA, request hash NoHash.'
     exit 0
