@@ -21,8 +21,7 @@
       "PQC Hardening 2028",
       "RootCA 2028"
     ],
-    "NDTName": "ndt01.corp.dev",
-    "NDTIP": "10.0.3.16",
+    "HostsEntries": "ndt01.corp.dev=10.0.3.16,crl.pkilab.corp=10.0.3.11",
     "CACommonName": "PKI2028-MLDSA87-Root",
     "MLDSAParameterSet": "87",
     "CdpHost": "crl.pkilab28.corp",
@@ -58,8 +57,7 @@
       "ADCS Management Tools 2028",
       "_PQC LDAPS 2028"
     ],
-    "NDTName": "ndt01.corp.dev",
-    "NDTIP": "10.0.3.16",
+    "HostsEntries": "ndt01.corp.dev=10.0.3.16,crl.pkilab.corp=10.0.3.11",
     "DomainDNSName": "ad28.corp",
     "DomainNetBiosName": "AD28",
     "DomainLevel": 10,
@@ -106,8 +104,7 @@
       "AD Join 2028",
       "ECA Setup 2028"
     ],
-    "NDTName": "ndt01.corp.dev",
-    "NDTIP": "10.0.3.16",
+    "HostsEntries": "ndt01.corp.dev=10.0.3.16,crl.pkilab.corp=10.0.3.11",
     "DomainDNSName": "ad28.corp",
     "DomainNetBiosName": "AD28",
     "DCName": "DC28",

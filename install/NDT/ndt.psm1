@@ -2514,6 +2514,34 @@ function Format-NDTSecret {
     $Value.Substring(0, $visible) + ('*' * ($Value.Length - $visible))
 }
 
+function New-NDTMonitorHttpClient {
+    # PowerShell 7 only. -SkipCertificateCheck only overrides the verdict: Windows still builds the chain
+    # first and downloads missing issuers (AIA) and the root list (auto-update). On a machine whose DNS
+    # cannot resolve the certificate's AIA host (e.g. an isolated lab before its DNS forwarder exists) each
+    # new TLS connection then stalls past the timeout. This client builds the chain from local stores only
+    # and accepts any server certificate.
+    $chainPolicy = [System.Security.Cryptography.X509Certificates.X509ChainPolicy]::new()
+    $chainPolicy.DisableCertificateDownloads = $true
+    $chainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+
+    # A compiled expression, not a scriptblock: the callback runs on a thread pool thread without a runspace.
+    $expr = [System.Linq.Expressions.Expression]
+    $parameters = [System.Linq.Expressions.ParameterExpression[]]@(
+        $expr::Parameter([object], 'sender'),
+        $expr::Parameter([System.Security.Cryptography.X509Certificates.X509Certificate], 'certificate'),
+        $expr::Parameter([System.Security.Cryptography.X509Certificates.X509Chain], 'chain'),
+        $expr::Parameter([System.Net.Security.SslPolicyErrors], 'errors')
+    )
+    $acceptAll = $expr::Lambda([System.Net.Security.RemoteCertificateValidationCallback], $expr::Constant($true), $parameters).Compile()
+
+    $handler = [System.Net.Http.SocketsHttpHandler]::new()
+    $handler.SslOptions.CertificateChainPolicy = $chainPolicy
+    $handler.SslOptions.RemoteCertificateValidationCallback = $acceptAll
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(5)
+    $client
+}
+
 function Send-NDTMonitorProgress {
     <#
     .SYNOPSIS
@@ -2522,8 +2550,10 @@ function Send-NDTMonitorProgress {
         Shared by install.ps1 (Phase WinPE, Windows PowerShell 5.1) and Install-NDT.ps1 (Phase Windows,
         PowerShell 7) so the body, the retry and the TLS handling exist once. The monitor commonly uses an
         internal-CA certificate that WinPE does not trust, so for https the certificate check is skipped:
-        PS 7 uses -SkipCertificateCheck, PS 5.1 the ServicePointManager callback. A cold first connection
-        often times out, so the post is retried. Nothing is posted when MonitorUrl is empty.
+        PS 7 uses one shared HttpClient from New-NDTMonitorHttpClient (no AIA, root auto-update or CRL
+        downloads, so a machine without DNS for the certificate's AIA/CDP host does not stall the TLS
+        handshake), PS 5.1 the ServicePointManager callback. A cold first connection can still time out,
+        so the post is retried. Nothing is posted when MonitorUrl is empty.
         Percent defaults to Completed / Total when not given.
     .PARAMETER Log
         Script block called with (Message, Level). Failures of the last attempt are always reported to it;
@@ -2564,16 +2594,24 @@ function Send-NDTMonitorProgress {
     } | ConvertTo-Json -Compress
     $say = { param([string]$Message, [string]$Level = 'INFO') if ($Log) { $null = & $Log $Message $Level } }
 
-    $rest = @{ Uri = $uri; Method = 'Post'; Body = $body; ContentType = 'application/json'; TimeoutSec = 5; ErrorAction = 'Stop' }
-    if ($uri -like 'https://*') {
-        if ($PSVersionTable.PSVersion.Major -ge 6) { $rest.SkipCertificateCheck = $true }
-        else { [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+    $usePs7Client = $PSVersionTable.PSVersion.Major -ge 6
+    if ($usePs7Client) {
+        if (-not $script:NDTMonitorHttpClient) { $script:NDTMonitorHttpClient = New-NDTMonitorHttpClient }
+    } else {
+        $rest = @{ Uri = $uri; Method = 'Post'; Body = $body; ContentType = 'application/json'; TimeoutSec = 5; ErrorAction = 'Stop' }
+        if ($uri -like 'https://*') { [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
     }
     if ($LogSuccess) { & $say "Monitor POST -> $uri | Status=$Status Percent=$Percent% ($Completed/$Total) Step='$StepId'" }
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         try {
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $null = Invoke-RestMethod @rest
+            if ($usePs7Client) {
+                $content  = [System.Net.Http.StringContent]::new($body, [System.Text.Encoding]::UTF8, 'application/json')
+                $response = $script:NDTMonitorHttpClient.PostAsync($uri, $content).GetAwaiter().GetResult()
+                try { $null = $response.EnsureSuccessStatusCode() } finally { $response.Dispose(); $content.Dispose() }
+            } else {
+                $null = Invoke-RestMethod @rest
+            }
             $sw.Stop()
             if ($LogSuccess) {
                 $onAttempt = if ($attempt -gt 1) { " on attempt $attempt/$MaxAttempts" } else { '' }
@@ -2583,7 +2621,9 @@ function Send-NDTMonitorProgress {
         } catch {
             $last = ($attempt -eq $MaxAttempts)
             if ($last -or $LogSuccess) {
-                & $say "Monitor POST FAILED (attempt $attempt/$MaxAttempts) <- Status=$Status Percent=$Percent% : $($_.Exception.Message)" 'WARN'
+                $err = $_.Exception
+                if ($err -is [System.Management.Automation.MethodInvocationException] -and $err.InnerException) { $err = $err.InnerException }
+                & $say "Monitor POST FAILED (attempt $attempt/$MaxAttempts) <- Status=$Status Percent=$Percent% : $($err.Message)" 'WARN'
             }
             if (-not $last) { Start-Sleep -Milliseconds 500 }
         }

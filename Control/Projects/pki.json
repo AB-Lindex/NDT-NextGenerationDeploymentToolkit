@@ -17,8 +17,6 @@
       "General Settings",
       "RootCA"
     ],
-    "NDTName": "ndt01.corp.dev",
-    "NDTIP": "10.0.3.16",
     "DCPWD": "Qantas-717"
   },
   "00:15:5D:02:40:1D": {
@@ -60,9 +58,7 @@
     "DHCPScopes0OptionLease": 86400,
     "DHCPScopes0OptionRouter": "10.0.1.1",
     "DHCPServerIP": "10.0.1.100",
-    "BootServerIp": "10.0.3.16",
-    "NDTName": "ndt01.corp.dev",
-    "NDTIP": "10.0.3.16"
+    "BootServerIp": "10.0.3.16"
   },
   "00:15:5D:02:40:16": {
     "OS": "WIN2025DCG",

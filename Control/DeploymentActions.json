@@ -275,8 +275,8 @@
   },
   "PKI2028 Fix Hosts": {
     "Script": "\\Applications\\PKI2028\\Fix-Hosts.ps1",
-    "Description": "PKI2028: hosts entry for the deploy server in the applied image (PostPEScript group, WinPE)",
-    "Parameters": ["NDTName", "NDTIP"]
+    "Description": "PKI2028: hosts entries (HostsEntries: deploy server, monitor certificate AIA/CDP host) in the applied image (PostPEScript group, WinPE)",
+    "Parameters": ["HostsEntries"]
   },
   "Root CA Roles and Features 2028": {
     "Script": "\\Applications\\PKI2028\\RootCA\\InstallRolesFeatures.ps1",
