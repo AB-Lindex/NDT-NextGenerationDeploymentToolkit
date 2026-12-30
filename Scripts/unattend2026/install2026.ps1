@@ -64,7 +64,8 @@ function Clear-DeploymentPasswords {
 # desktop briefly appears before RunOnce re-launches us - both leave the local
 # technician with no visible sign that deployment is still running. These helpers
 # (1) paint a solid "Deployment in progress" wallpaper on the AutoLogon profile so
-# the bare desktop always reads as deploying, and (2) bring the console forward.
+# the bare desktop always reads as deploying, (2) bring the console forward and
+# (3) keep it always on top while deployment runs.
 function Initialize-DeployUI {
     if (-not ('DeployUI' -as [type])) {
         Add-Type -ErrorAction SilentlyContinue -TypeDefinition @'
@@ -74,6 +75,8 @@ public static class DeployUI {
     [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
 }
 '@
@@ -124,6 +127,28 @@ function Show-DeploymentConsole {
     } catch { }
 }
 
+# Keep the deployment console above all other windows (e.g. Server Manager opening at logon).
+# The PS 7 step engine shares this console, so one call covers the whole run; -Off releases it.
+# Under Windows Terminal GetConsoleWindow() is a hidden pseudo window owned by the Terminal window,
+# so the root owner gets the flag (for conhost that is the console window itself).
+function Set-DeploymentConsoleTopmost {
+    param([switch]$Off)
+    try {
+        Initialize-DeployUI
+        $hwnd = [DeployUI]::GetConsoleWindow()
+        if ($hwnd -eq [IntPtr]::Zero) { return }
+        $root = [DeployUI]::GetAncestor($hwnd, 3)                   # GA_ROOTOWNER
+        if ($root -ne [IntPtr]::Zero) { $hwnd = $root }
+        $insertAfter = if ($Off) { [IntPtr](-2) } else { [IntPtr](-1) }   # HWND_NOTOPMOST / HWND_TOPMOST
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE: z-order only
+        if ([DeployUI]::SetWindowPos($hwnd, $insertAfter, 0, 0, 0, 0, 0x0013)) {
+            Write-Log "Deployment console always-on-top $(if ($Off) { 'off' } else { 'on' })"
+        }
+    } catch {
+        Write-Log "Could not change the deployment console z-order: $($_.Exception.Message)" -Level WARN
+    }
+}
+
 function Clear-DeploymentWallpaper {
     try {
         Initialize-DeployUI
@@ -154,6 +179,7 @@ function Invoke-FinishAction {
         $action = 'PROMPT'
     }
     Write-Log "FinishAction: $action"
+    Set-DeploymentConsoleTopmost -Off
 
     switch ($action) {
         'PROMPT' {
@@ -284,9 +310,11 @@ Write-Log 'RunOnce\Deploy2026 registered'
 
 # Make deployment progress visible to a local technician: paint the "in progress"
 # wallpaper on the AutoLogon profile (covers the bare-desktop flash after each
-# reboot) and bring the console to the foreground (Windows 11 hides it).
+# reboot), bring the console to the foreground (Windows 11 hides it) and keep it
+# above other windows such as Server Manager.
 Set-DeploymentWallpaper
 Show-DeploymentConsole
+Set-DeploymentConsoleTopmost
 
 # If we're resuming from a Pause, the shortcut on the Public Desktop is no longer needed.
 $pauseShortcut = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Continue Deployment.lnk'
